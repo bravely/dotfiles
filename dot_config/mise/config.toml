@@ -1,0 +1,8 @@
+[tools]
+deno = "latest"
+elixir = "latest"
+erlang = "latest"
+go = "latest"
+node = "26.5.1"
+postgres = "latest"
+rust = "latest"

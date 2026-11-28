@@ -5,3 +5,8 @@
 [user]
 name = "Jake Demarest-Mays"
 email = {{ .email | quote }}
+
+# An agent in one workspace can rewrite a revision another workspace has checked out, which
+# leaves that workspace stale. Update it on the next command instead of stopping to ask.
+[snapshot]
+auto-update-stale = true

@@ -34,15 +34,18 @@ jobs:
       - uses: actions/checkout@v7
 
       # jq ships with macOS 15 and later, but the runner image is not ours to
-      # pin, so install it rather than assume it.
-      - name: Install bats, chezmoi and jq
-        run: brew install bats-core chezmoi jq
+      # pin, so install it rather than assume it. jj and deno run inside the
+      # tests' sandbox, which closes the home folder, so they come from Homebrew.
+      - name: Install bats, chezmoi, jq, jj and deno
+        run: brew install bats-core chezmoi jq jj deno
 
       - name: Show the tool versions
         run: |
           bats --version
           chezmoi --version
           jq --version
+          jj --version
+          deno --version | head -1
           zsh --version
           /bin/bash --version | head -1
 
