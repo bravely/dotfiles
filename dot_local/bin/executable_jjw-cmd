@@ -7,7 +7,7 @@
 // Adapted from David Crespo's jjw:
 // https://github.com/david-crespo/dotfiles/blob/main/bin/jjw.ts
 
-import { basename, dirname } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 
 interface Finished {
   success: boolean
@@ -178,6 +178,8 @@ interface Workspace {
   name: string
   /** Whether it's the workspace jj resolved from the current directory. */
   current: boolean
+  /** Its folder, or null when jj has none recorded for it. */
+  root: string | null
   /** The short change id of its working copy, or of the working copy's parent when that is empty and undescribed. */
   changeId: string
   /** The first line of that commit's description. */
@@ -189,13 +191,16 @@ function commitFields(commit: string): string {
   return `json(${commit}.change_id().short(8)) ++ "," ++ json(${commit}.description().first_line())`
 }
 
+/** What the template in `listWorkspaces` prints for one workspace, as a JSON array. */
+type WorkspaceRow = [name: string, current: boolean, root: string | null, changeId: string, description: string]
+
 /**
  * The repo's workspaces, read from `jj workspace list` through a template that prints one JSON array each.
  * A working copy that is empty and has no description is a fresh start, so its row shows its parent, the first one
  * for a merge.
  */
 async function listWorkspaces(): Promise<Workspace[]> {
-  const template = `"[" ++ json(name) ++ "," ++ json(self.current_workspace()) ++ "," ++ if(
+  const template = `"[" ++ json(name) ++ "," ++ json(self.current_workspace()) ++ "," ++ json(self.root()) ++ "," ++ if(
     target.empty() && !target.description(),
     ${commitFields("target.parents().first()")},
     ${commitFields("target")},
@@ -203,8 +208,8 @@ async function listWorkspaces(): Promise<Workspace[]> {
   const { success, stdout, stderr } = await run("jj", ["workspace", "list", "--color", "never", "-T", template])
   if (!success) throw new Error(stderr.trim())
   return stdout.split("\n").filter((line) => line).map((line) => {
-    const [name, current, changeId, description]: [string, boolean, string, string] = JSON.parse(line)
-    return { name, current, changeId, description }
+    const [name, current, root, changeId, description]: WorkspaceRow = JSON.parse(line)
+    return { name, current, root, changeId, description }
   })
 }
 
@@ -233,15 +238,112 @@ function printPath(path: string): void {
   else console.log(path)
 }
 
+interface RemoveOptions {
+  /** Forget the workspaces and delete their folders, without recording their working copies first. */
+  discard: boolean
+  /** The workspace names and folder paths, as given. */
+  targets: string[]
+}
+
+/** Reads the `rm` command line: any number of targets, and the `--discard` flag among them. */
+function parseRemoveArgs(args: string[]): RemoveOptions {
+  const options: RemoveOptions = { discard: false, targets: [] }
+  for (const arg of args) {
+    if (arg === "--discard") options.discard = true
+    else if (arg.startsWith("-")) throw new UsageError(`unknown option: ${arg}`)
+    else options.targets.push(arg)
+  }
+  if (options.targets.length === 0) throw new UsageError("rm needs a workspace name or path")
+  return options
+}
+
+/** Deletes the folder at `path` and what is in it. A link inside goes, and what it points to stays. */
+async function deleteFolder(path: string): Promise<void> {
+  await Deno.remove(path, { recursive: true }).catch((error) => {
+    if (!(error instanceof Deno.errors.NotFound)) throw error
+  })
+}
+
+/**
+ * `path` made absolute, with its symlinks and any trailing slash resolved. For a path that does not
+ * exist, the part that does is resolved and the rest kept as written.
+ */
+async function canonicalPath(path: string): Promise<string> {
+  const absolute = resolve(path)
+  try {
+    return await Deno.realPath(absolute)
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error
+    return join(await canonicalPath(dirname(absolute)), basename(absolute))
+  }
+}
+
+/** The workspaces that the targets name, or whose folders they give, in the order of the targets. */
+async function findWorkspaces(workspaces: Workspace[], targets: string[]): Promise<Workspace[]> {
+  const roots = await Promise.all(workspaces.map(({ root }) => root && canonicalPath(root)))
+  return await Promise.all(targets.map(async (target) => {
+    const named = workspaces.find(({ name }) => name === target)
+    if (named) return named
+    const path = await canonicalPath(target)
+    const found = workspaces.find((_, i) => roots[i] === path)
+    if (!found) throw new Error(`no workspace named or at ${target}`)
+    return found
+  }))
+}
+
+/** Throws unless `workspace` can go: it is not the default workspace, nor the one the command runs in. */
+function checkRemovable({ name, current }: Workspace): void {
+  if (name === "default") throw new Error("can't remove the default workspace")
+  if (current) throw new Error(`can't remove ${name}: it is the workspace you are in`)
+}
+
+/** Deletes each workspace's folder. For one that jj has no folder for, says so on stderr. */
+async function deleteFolders(workspaces: Workspace[]): Promise<void> {
+  await Promise.all(workspaces.map(async ({ name, root }) => {
+    if (root === null) console.error(`jjw-cmd: jj has no folder recorded for ${name}, so none was deleted`)
+    else await deleteFolder(root)
+  }))
+}
+
+/** Drops the git worktree entries whose folders are gone, when the default workspace is a git repo too. */
+async function pruneGitWorktrees(): Promise<void> {
+  const defaultRoot = await findDefaultRoot()
+  if (defaultRoot && await exists(`${defaultRoot}/.git`)) {
+    await runVisibly("git", ["worktree", "prune"], defaultRoot)
+  }
+}
+
+/**
+ * Removes the named workspaces. By default jj records each working copy in a commit, forgets the
+ * workspace and deletes its folder. With `discard` the working copy goes unrecorded.
+ */
+async function removeWorkspaces({ discard, targets }: RemoveOptions): Promise<void> {
+  const workspaces = await listWorkspaces()
+  const selected = await findWorkspaces(workspaces, targets)
+  selected.forEach(checkRemovable)
+  const names = selected.map(({ name }) => name)
+  if (discard) {
+    await runVisibly("jj", ["workspace", "forget", ...names])
+    await deleteFolders(selected)
+  } else await runVisibly("jj", ["workspace", "remove", ...names])
+  await pruneGitWorktrees()
+}
+
 const usage = `Usage: jjw-cmd create [name] [-r <revset>]...
        jjw-cmd ls
+       jjw-cmd rm [--discard] <name-or-path>...
 
   create, c   Make a jj workspace at ~/jj-workspaces/<repo>-<name>, or <repo>-<n> for the
               lowest free number n, with its parents set by each -r.
   ls          List the repo's workspaces, one row each: a star on the current one, its name,
               the change id of its working copy and the first line of that change's
               description. A working copy that is empty and has no description shows its
-              parent instead.`
+              parent instead.
+  rm          Remove workspaces, each given by its name or the path of its folder. jj records
+              each working copy in a commit, forgets the workspace and deletes its folder.
+              With --discard the working copy is not recorded first, so what no jj command has
+              recorded yet is lost. Nothing is removed unless every argument names a workspace
+              other than the default one and the one the command runs in.`
 
 try {
   const [subcommand, ...args] = Deno.args
@@ -249,7 +351,8 @@ try {
   else if (subcommand === "ls") {
     rejectArguments(args)
     await printWorkspaces()
-  } else throw new UsageError(subcommand ? `unknown subcommand: ${subcommand}` : "missing subcommand")
+  } else if (subcommand === "rm") await removeWorkspaces(parseRemoveArgs(args))
+  else throw new UsageError(subcommand ? `unknown subcommand: ${subcommand}` : "missing subcommand")
 } catch (error) {
   const message = `jjw-cmd: ${(error as Error).message}`
   if (error instanceof UsageError) {
