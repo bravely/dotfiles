@@ -89,14 +89,14 @@ entries() { grep -hE '^[a-z]+ "' "$@" | sort -u; }
   [ "$(grep -v '^#' <<<"$output" | awk '{print $1, $2, $3}')" = 'jake@work.test namespaces="git" ssh-ed25519' ]
 }
 
-@test "jj config: parses as TOML and carries the machine's email and Jake's name, for both answers" {
+@test "jj config: parses as TOML, carries the machine's email and Jake's name, and updates a stale workspace by itself, for both answers" {
   for machine in work personal; do
     chezmoi_config machineType=$machine email="jake@$machine.test"
     render dot_config/jj/config.toml.tmpl >"$HOME/rendered.jj.toml"
     run in_sandbox chezmoi execute-template \
-      '{{ $c := include (joinPath .chezmoi.homeDir "rendered.jj.toml") | fromToml }}{{ $c.user.name }} <{{ $c.user.email }}>'
+      '{{ $c := include (joinPath .chezmoi.homeDir "rendered.jj.toml") | fromToml }}{{ $c.user.name }} <{{ $c.user.email }}> auto-update-stale={{ index $c.snapshot "auto-update-stale" }}'
     [ "$status" -eq 0 ]
-    [ "$output" = "Jake Demarest-Mays <jake@$machine.test>" ]
+    [ "$output" = "Jake Demarest-Mays <jake@$machine.test> auto-update-stale=true" ]
   done
 }
 

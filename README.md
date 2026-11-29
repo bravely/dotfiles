@@ -128,8 +128,9 @@ In order. Each step depends on the ones before it.
     only; it doesn't load jake-mode's CLAUDE.md. chezmoi skips the repo's `.claude/`,
     so none of it is installed into `~/.claude`.
 
-Not covered here: mise's own tool config (`~/.config/mise/config.toml`) isn't in this
-repo, so install runtimes with `mise use -g` as you need them.
+mise's global tool list, `~/.config/mise/config.toml`, is in this repo too, so `chezmoi apply`
+writes it. Run `mise install` afterwards to fetch the runtimes it names. `mise use -g` edits
+the live file, so follow it with `chezmoi re-add ~/.config/mise/config.toml`.
 
 ## Day to day
 
@@ -240,6 +241,24 @@ Each start registers a new environment rather than reusing the last one, so ever
 restart, including the updater's, leaves a grayed-out entry for that repo in the
 Claude app. The live one is the one that isn't grayed out.
 
+`~/.local/bin/jjw-cmd` is a Deno script that makes jj workspaces under `~/jj-workspaces`,
+and `jjw` is the zsh function (`~/.oh-my-zsh/custom/jjw.zsh`) that runs it and then
+`cd`s into the new workspace, which a script can't do for the shell that started it. The
+`deno` it runs on comes from mise. It's adapted from David Crespo's
+[`jjw`](https://github.com/david-crespo/dotfiles/blob/main/bin/jjw.ts).
+
+```sh
+jjw create [NAME] [-r REVSET]...   # alias: jjw c
+```
+
+The workspace is `~/jj-workspaces/<repo>-NAME`, or `<repo>-N` for the lowest free number N.
+Each `-r` becomes a parent of the new working copy, as in `jj workspace add -r`. A git repo
+with no jj repo is colocated first. The repo's ignored files that its `.worktreeinclude`
+lists are copied in, and `.claude/settings.local.json`, `.claude/notes` and
+`CLAUDE.local.md` are linked to the originals when they exist and are ignored. Run from inside
+another workspace, it names and links relative to the repo's default workspace. `jjw-cmd`
+alone prints the path instead of changing directory.
+
 ## SoundSource
 
 [SoundSource](https://rogueamoeba.com/soundsource/) has no export feature, so its settings
@@ -312,8 +331,10 @@ them in place.
 bats test/
 ```
 
-The suite takes about 40 seconds on a Mac. It needs `bats-core`, `chezmoi`, `jq` and `age`
-(bats, chezmoi and age are in the Brewfile) and nothing else. No network, no secrets, no
+The suite takes about a minute on a Mac. It needs `bats-core`, `chezmoi`, `jq`, `jj`,
+`deno` and `age` (bats, chezmoi, jj and age are in the Brewfile) and nothing else. `deno`
+has to be one outside your home folder, such as Homebrew's, because the tests' sandbox
+closes the home folder and so can't run the copy mise installs there. No network, no secrets, no
 GitHub token. CI runs the same command on `macos-latest` for every pull request and
 every push to `main`. The job is called `ci`, which is the check `gh-repo-profile`
 requires by default.

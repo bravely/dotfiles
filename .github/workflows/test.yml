@@ -34,16 +34,19 @@ jobs:
       - uses: actions/checkout@v7
 
       # jq ships with macOS 15 and later, but the runner image is not ours to
-      # pin, so install it rather than assume it. age is the real tool the
-      # SoundSource tests encrypt and decrypt with.
-      - name: Install bats, chezmoi, jq and age
-        run: brew install bats-core chezmoi jq age
+      # pin, so install it rather than assume it. jj and deno run inside the
+      # tests' sandbox, which closes the home folder, so they come from Homebrew.
+      # age is the real tool the SoundSource tests encrypt and decrypt with.
+      - name: Install bats, chezmoi, jq, jj, deno and age
+        run: brew install bats-core chezmoi jq jj deno age
 
       - name: Show the tool versions
         run: |
           bats --version
           chezmoi --version
           jq --version
+          jj --version
+          deno --version | head -1
           age --version
           zsh --version
           /bin/bash --version | head -1

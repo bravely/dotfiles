@@ -4,7 +4,7 @@
 #
 #   setup / teardown   build a sandbox and check that no stub saw a call it does not
 #                      model. A file with its own setup() calls sandbox_init in it.
-#   claude-rc, gh-repo-profile, brewfile-sync, soundsource-export, statusline
+#   claude-rc, gh-repo-profile, brewfile-sync, jjw-cmd, soundsource-export, statusline
 #                      functions named after the scripts, which run the script as
 #                      chezmoi installs it, inside the sandbox. `run claude-rc ensure`
 #                      reads as the command line.
@@ -38,7 +38,7 @@ REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
 # does not exist for them: a script that starts using a new tool fails the suite
 # until the tool is added here, on purpose.
 suite_real_tools=(
-  age age-keygen awk bash cat chezmoi cmp cut env git grep head id jq mkdir mktemp mv plutil rm sed sh shasum tr unzip zsh
+  age age-keygen awk bash cat chezmoi cmp cut deno env git grep head id jj jq mkdir mktemp mv plutil rm sed sh shasum tr unzip zsh
 )
 
 setup()    { sandbox_init; }
@@ -133,6 +133,7 @@ hide() {
 claude-rc()       { in_sandbox "$SUITE_HOME/.local/bin/claude-rc" "$@"; }
 gh-repo-profile() { in_sandbox "$SUITE_HOME/.local/bin/gh-repo-profile" "$@"; }
 brewfile-sync()   { in_sandbox "$SUITE_HOME/.local/bin/brewfile-sync" "$@"; }
+jjw-cmd()         { in_sandbox "$SUITE_HOME/.local/bin/jjw-cmd" "$@"; }
 soundsource-export() { in_sandbox "$SUITE_HOME/.local/bin/soundsource-export" "$@"; }
 statusline()      { in_sandbox "$SUITE_HOME/.claude/statusline.sh" "$@"; }
 
@@ -287,6 +288,9 @@ suite_write_profile() {
 (allow file-write*
   (subpath (param "ROOT"))
   (literal "/dev/null") (literal "/dev/dtracehelper")
+  ;; A descriptor opened by number, as jjw-cmd does with JJW_CD_FD. It reaches only a
+  ;; file the process already holds open, so it opens nothing the fence below closes.
+  (regex #"^/dev/fd/[0-9]+$")
   ;; Apple's /usr/bin/git is an xcrun shim that may rewrite its cache on any call, as
   ;; it does on every call on GitHub's runners.
   (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db[^/]*$"))

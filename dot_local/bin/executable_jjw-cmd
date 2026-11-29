@@ -1,0 +1,201 @@
+#!/usr/bin/env -S deno run --no-prompt --allow-env=HOME,JJW_CD_FD --allow-read --allow-write --allow-run=jj,git
+//
+// jjw-cmd: manage jj workspaces under ~/jj-workspaces. The `jjw` shell function
+// (oh-my-zsh/custom/jjw.zsh) wraps it so that a new workspace becomes the shell's
+// directory. Run without the function, `create` prints the path instead.
+//
+// Adapted from David Crespo's jjw:
+// https://github.com/david-crespo/dotfiles/blob/main/bin/jjw.ts
+
+import { basename, dirname } from "node:path"
+
+interface Finished {
+  success: boolean
+  stdout: string
+  stderr: string
+}
+
+/** Runs a command to completion and returns what it printed. */
+async function run(command: string, args: string[], cwd?: string): Promise<Finished> {
+  const out = await new Deno.Command(command, { args, cwd, stdin: "null" }).output()
+  const text = new TextDecoder()
+  return { success: out.success, stdout: text.decode(out.stdout), stderr: text.decode(out.stderr) }
+}
+
+/** Runs a command and sends what it printed to stderr, so stdout stays for the path. */
+async function runVisibly(command: string, args: string[], cwd?: string): Promise<void> {
+  const { success, stdout, stderr } = await run(command, args, cwd)
+  console.error((stdout + stderr).trimEnd())
+  if (!success) throw new Error(`"${command} ${args.join(" ")}" failed`)
+}
+
+/** The root of the default workspace of the jj repo around the current directory, if there is one. */
+async function findDefaultRoot(): Promise<string | undefined> {
+  const { success, stdout } = await run("jj", ["workspace", "root", "--name", "default"])
+  return success ? stdout.trim() : undefined
+}
+
+/** Makes the git repo around the current directory a colocated jj repo, at its top level. */
+async function colocateGitRepo(): Promise<void> {
+  const { success, stdout } = await run("git", ["rev-parse", "--show-toplevel"])
+  if (!success) throw new Error("not inside a jj or git repository")
+  await runVisibly("jj", ["git", "init", "--colocate"], stdout.trim())
+}
+
+/** The root of the repo's default workspace. A git repo with no jj repo is colocated first. */
+async function defaultWorkspaceRoot(): Promise<string> {
+  const existing = await findDefaultRoot()
+  if (existing) return existing
+  await colocateGitRepo()
+  const colocated = await findDefaultRoot()
+  if (!colocated) throw new Error("jj git init --colocate left no default workspace")
+  return colocated
+}
+
+async function exists(path: string): Promise<boolean> {
+  return await Deno.stat(path).then(() => true, () => false)
+}
+
+/** The lowest N from 1 for which `<prefix>N` does not exist yet. */
+async function nextFreeNumber(prefix: string): Promise<number> {
+  let number = 1
+  while (await exists(`${prefix}${number}`)) number++
+  return number
+}
+
+/** A command line the script cannot make sense of. */
+class UsageError extends Error {}
+
+interface CreateOptions {
+  name?: string
+  /** The `-r` values, in the order given. */
+  revisions: string[]
+}
+
+function parseCreateArgs(args: string[]): CreateOptions {
+  const options: CreateOptions = { revisions: [] }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === "-r") {
+      const revision = args[++i]
+      if (revision === undefined) throw new UsageError("-r needs a revset")
+      options.revisions.push(revision)
+    } else if (arg.startsWith("-")) throw new UsageError(`unknown option: ${arg}`)
+    else if (options.name !== undefined) throw new UsageError(`unexpected argument: ${arg}`)
+    else options.name = arg
+  }
+  return options
+}
+
+/** The files under `root` that git lists for the given `git ls-files` options, as relative paths. */
+async function gitFiles(root: string, ...options: string[]): Promise<string[]> {
+  const { success, stdout, stderr } = await run("git", ["ls-files", "-z", ...options], root)
+  if (!success) throw new Error(`git ls-files ${options.join(" ")} failed: ${stderr.trim()}`)
+  return stdout.split("\0").filter((file) => file)
+}
+
+/** Puts `file` from one workspace root at the same relative path under another, making its folders. */
+async function placeFile(
+  place: (from: string, to: string) => Promise<void>,
+  fromRoot: string,
+  toRoot: string,
+  file: string,
+): Promise<void> {
+  await Deno.mkdir(dirname(`${toRoot}/${file}`), { recursive: true })
+  await place(`${fromRoot}/${file}`, `${toRoot}/${file}`)
+}
+
+/** Copies the files that are both listed in the default workspace's .worktreeinclude and ignored by its .gitignore. */
+async function copyIncludedFiles(defaultRoot: string, workspacePath: string): Promise<void> {
+  if (!(await exists(`${defaultRoot}/.worktreeinclude`))) return
+  const [listed, ignored] = await Promise.all([
+    gitFiles(defaultRoot, "--others", "--ignored", "--exclude-from=.worktreeinclude"),
+    gitFiles(defaultRoot, "--others", "--ignored", "--exclude-standard"),
+  ])
+  const ignoredFiles = new Set(ignored)
+  await Promise.all(
+    listed
+      .filter((file) => ignoredFiles.has(file))
+      .map((file) => placeFile(Deno.copyFile, defaultRoot, workspacePath, file)),
+  )
+}
+
+/** Whether git ignores `file` in the repo at `root`. */
+async function isIgnored(root: string, file: string): Promise<boolean> {
+  return (await run("git", ["check-ignore", "-q", file], root)).success
+}
+
+/** Whether `file` should be linked: the default workspace has it and ignores it, and the new one lacks it. */
+async function isLinkable(defaultRoot: string, workspacePath: string, file: string): Promise<boolean> {
+  const [inDefault, inWorkspace, ignored] = await Promise.all([
+    exists(`${defaultRoot}/${file}`),
+    exists(`${workspacePath}/${file}`),
+    isIgnored(defaultRoot, file),
+  ])
+  return inDefault && !inWorkspace && ignored
+}
+
+/**
+ * Symlinks the files an agent keeps to itself, when the default workspace has them and git
+ * ignores them. A file .worktreeinclude already copied there stays a copy.
+ */
+async function linkLocalFiles(defaultRoot: string, workspacePath: string): Promise<void> {
+  await Promise.all(
+    [".claude/settings.local.json", ".claude/notes", "CLAUDE.local.md"].map(async (file) => {
+      if (await isLinkable(defaultRoot, workspacePath, file)) {
+        await placeFile(Deno.symlink, defaultRoot, workspacePath, file)
+      }
+    }),
+  )
+}
+
+/** ~/jj-workspaces/<repo>-<name>, or <repo>-<next free number>. Refuses a path that's taken. */
+async function newWorkspacePath(defaultRoot: string, name: string | undefined): Promise<string> {
+  const prefix = `${Deno.env.get("HOME")}/jj-workspaces/${basename(defaultRoot)}-`
+  const path = `${prefix}${name ?? await nextFreeNumber(prefix)}`
+  if (await exists(path)) throw new Error(`${basename(path)} already exists`)
+  return path
+}
+
+/** Creates the workspace `newWorkspacePath` names, with its files copied and linked, and returns its path. */
+async function createWorkspace({ name, revisions }: CreateOptions): Promise<string> {
+  if (name?.includes("/")) throw new Error(`Name can't contain /: ${name}`)
+  const defaultRoot = await defaultWorkspaceRoot()
+  const path = await newWorkspacePath(defaultRoot, name)
+  await Deno.mkdir(dirname(path), { recursive: true })
+  await runVisibly("jj", ["workspace", "add", ...revisions.flatMap((revision) => ["-r", revision]), path])
+  await copyIncludedFiles(defaultRoot, path)
+  await linkLocalFiles(defaultRoot, path)
+  return path
+}
+
+/**
+ * Hands the shell wrapper a directory to cd into. It reads the path from the descriptor
+ * in JJW_CD_FD, so that stdout can stay on the terminal; without one, the path is printed.
+ * Deno lets a script open /dev/fd/N for writing only when N is a pipe, which the wrapper's
+ * command substitution provides.
+ */
+function printPath(path: string): void {
+  const fd = Deno.env.get("JJW_CD_FD")
+  if (fd) Deno.writeTextFileSync(`/dev/fd/${fd}`, path)
+  else console.log(path)
+}
+
+const usage = `Usage: jjw-cmd create [name] [-r <revset>]...
+
+  create, c   Make a jj workspace at ~/jj-workspaces/<repo>-<name>, or <repo>-<n> for the
+              lowest free number n, with its parents set by each -r.`
+
+try {
+  const [subcommand, ...args] = Deno.args
+  if (subcommand === "create" || subcommand === "c") printPath(await createWorkspace(parseCreateArgs(args)))
+  else throw new UsageError(subcommand ? `unknown subcommand: ${subcommand}` : "missing subcommand")
+} catch (error) {
+  const message = `jjw-cmd: ${(error as Error).message}`
+  if (error instanceof UsageError) {
+    console.error(`${message}\n\n${usage}`)
+    Deno.exit(2)
+  }
+  console.error(message)
+  Deno.exit(1)
+}
