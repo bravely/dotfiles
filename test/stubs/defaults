@@ -1,0 +1,63 @@
+#!/bin/bash
+# Stand-in for defaults(1), for the SoundSource scripts. The real one reads and writes
+# the user's preferences through cfprefsd, which answers for the real user whatever
+# HOME says, so a test must never reach it. This keeps each domain as a plist file
+# under $STUB_STATE/defaults/ and models the two calls the scripts make:
+#
+#   export DOMAIN -        the domain as an XML plist on stdout. A domain nothing has
+#                          written is an empty dictionary, exit 0, as the real one prints.
+#   import DOMAIN FILE|-   the plist at FILE (or on stdin, for `-`) REPLACES the whole
+#                          domain, as the real one does. A file that is not a plist exits 1.
+#
+# Verbs for tests:
+#   set DOMAIN         stdin becomes the domain's contents
+#   get DOMAIN         the domain's contents as an XML plist (an empty one if unset)
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+domain_file() { printf '%s/domains/%s.plist' "$STUB_DIR" "$1"; }
+
+# The domain as an XML plist on stdout.
+read_domain() {
+  local file
+  file=$(domain_file "$1")
+  if [ -f "$file" ]; then plutil -convert xml1 -o - "$file"; else plutil -create xml1 -; fi
+}
+
+# The plist file $2 becomes the domain $1.
+write_domain() {
+  local file
+  file=$(domain_file "$1")
+  mkdir -p "${file%/*}"
+  plutil -convert xml1 -o "$file" "$2"
+}
+
+behave() {
+  local source
+  case ${1-} in
+    export)
+      [ $# -eq 3 ] && [ "$3" = - ] || stub_unexpected "$@"
+      read_domain "$2" ;;
+    import)
+      [ $# -eq 3 ] || stub_unexpected "$@"
+      source=$3
+      if [ "$3" = - ]; then source=$STUB_DIR/scratch.plist; cat >"$source"; fi
+      plutil -lint -s "$source" >/dev/null 2>&1 ||
+        { echo "Could not parse: $3. Try 'defaults read-type'." >&2; return 1; }
+      write_domain "$2" "$source" ;;
+    *) stub_unexpected "$@" ;;
+  esac
+}
+
+ctl() {
+  case $1 in
+    set)
+      cat >"$STUB_DIR/scratch.plist"
+      write_domain "${2:?set needs a domain}" "$STUB_DIR/scratch.plist" ;;
+    get) read_domain "${2:?get needs a domain}" ;;
+    *) echo "stub defaults: unknown verb: $1" >&2; return 2 ;;
+  esac
+}
+
+stub_main defaults "$@"

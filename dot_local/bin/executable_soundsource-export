@@ -1,0 +1,142 @@
+#!/bin/sh
+#
+# soundsource-export -- copy this Mac's SoundSource settings into the chezmoi source,
+# encrypted, so the next Mac gets them.
+#
+# SoundSource (Rogue Amoeba's menu bar audio app) has no export feature, so this reads
+# its preferences directly and writes copies into soundsource/ in the chezmoi source.
+# The repo is public and the copies carry device serial numbers and Bluetooth and
+# AirPlay addresses, so each one is encrypted with age to the recipient in
+# soundsource/recipient.txt. run_after_soundsource.sh.tmpl decrypts them with the key
+# in ~/.config/chezmoi/key.txt and puts them back on a chezmoi apply.
+
+set -eu
+
+program=${0##*/}
+main_domain=com.rogueamoeba.soundsource
+devices_domain=com.rogueamoeba.device-overrides
+identity="$HOME/.config/chezmoi/key.txt"
+
+# The top-level keys of the main preferences worth keeping. The rest of that domain is
+# the license key (registrationInfo, which must never enter this repo, even encrypted)
+# and per-machine state: window frames, launch counts, update-check times, version
+# stamps, popover state, the Bluetooth devices seen. A key that SoundSource adds later
+# stays out until it is listed here. A listed key this Mac does not have is skipped.
+keep='deviceGroups.v1
+hotkeys.v1
+latencyMode
+menuBarIcon
+preferredOutputDeviceSorting
+priorityInputs
+priorityOutputs
+prioritySFX
+SSAudioExclusions
+PTDontShowAlerts
+SUAllowsAutomaticUpdates
+SUAutomaticallyUpdate'
+
+die() { echo "$program: $*" >&2; exit 1; }
+
+usage() {
+  cat <<EOF
+Usage: $program
+
+Copy this Mac's SoundSource settings into the soundsource/ folder of the chezmoi
+source, as XML plists encrypted with age (the repo is public):
+
+  $main_domain.plist.age
+      The main preferences, only the keys worth keeping. Never the license key
+      or this Mac's window frames, launch counts and other state.
+  $devices_domain.plist.age
+      The per-device settings (nicknames, icons, maximum volumes), whole.
+  Presets.v2.plist.age
+      Quick Configs and the EQ presets.
+
+Encrypts to the recipient in soundsource/recipient.txt. A copy whose settings have not
+changed is left as it is, so a commit holds only what changed: that takes the key in
+$identity, the one that recipient belongs to, to compare against. Without it every copy
+is written again.
+
+Writes nothing else and changes nothing in SoundSource. Plaintext exists only in a
+private temporary folder that is removed on the way out. If anything fails, the copies
+already there are left as they were. Then review the diff and commit; the next
+chezmoi apply on another Mac merges them into its SoundSource.
+EOF
+}
+
+if [ $# -gt 0 ]; then
+  case $1 in -h|--help) usage; exit 0 ;; esac
+  usage >&2
+  exit 2
+fi
+
+command -v chezmoi >/dev/null 2>&1 || die 'chezmoi not found'
+command -v age >/dev/null 2>&1 || die 'age not found (brew install age)'
+
+dest=$(chezmoi source-path)/soundsource
+recipient_file=$dest/recipient.txt
+[ -f "$recipient_file" ] || die "no recipient at $recipient_file"
+[ "$(grep -c '' "$recipient_file")" -eq 1 ] && grep -Eqx 'age1[0-9a-z]+' "$recipient_file" ||
+  die "$recipient_file is not one age recipient"
+recipient=$(cat "$recipient_file")
+
+# Whether the key on this Mac is the one that recipient belongs to. Only then does
+# opening a stored copy show that it is readable by the recipient this export commits.
+keyed=
+[ ! -f "$identity" ] || [ "$(age-keygen -y "$identity" 2>/dev/null)" != "$recipient" ] || keyed=1
+
+# Plaintext is built in $plain, under TMPDIR, and only ciphertext goes into $stage in
+# the source, so nothing a crash leaves in the source can leak settings.
+plain= stage=
+trap 'rm -rf "$plain" "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+plain=$(mktemp -d "${TMPDIR:-/tmp}/soundsource-export.XXXXXX")
+stage=$(mktemp -d "$dest/.export.XXXXXX")
+
+# A plutil key path for a top-level key: a dot would split the path, so it is escaped.
+key_path() { printf '%s' "$1" | sed 's/\./\\./g'; }
+
+# Main preferences: only the keys listed above.
+defaults export "$main_domain" - >"$plain/live.plist"
+plutil -create xml1 "$plain/$main_domain.plist"
+while IFS= read -r key; do
+  path=$(key_path "$key")
+  plutil -type "$path" "$plain/live.plist" >/dev/null 2>&1 || continue
+  plutil -extract "$path" xml1 -o "$plain/value.plist" "$plain/live.plist"
+  plutil -replace "$path" -xml "$(cat "$plain/value.plist")" "$plain/$main_domain.plist"
+done <<EOF
+$keep
+EOF
+
+# Device overrides: the whole domain. Every key is a device and every value is that
+# device's own settings (nickname, icon, maximum volume, sort priority), all worth keeping.
+defaults export "$devices_domain" - >"$plain/$devices_domain.plist"
+
+# Presets (Quick Configs and the EQ presets): not a defaults domain but a plain file.
+# Converting to XML copies it, checks that it is a plist, and keeps the diffs readable
+# whichever format SoundSource wrote it in.
+presets="$HOME/Library/Application Support/SoundSource/Presets.v2.plist"
+[ -f "$presets" ] || die "no presets file at $presets"
+plutil -convert xml1 -o "$plain/Presets.v2.plist" "$presets"
+
+# seal NAME: encrypts the plaintext copy NAME into the stage, unless the copy already
+# stored decrypts to exactly these settings. age's output differs on every run, so
+# encrypting unchanged settings again would make a commit of noise.
+seal() {
+  if [ -f "$dest/$1.age" ] && [ -n "$keyed" ] &&
+     age -d -i "$identity" -o "$plain/$1.stored" "$dest/$1.age" 2>/dev/null &&
+     cmp -s "$plain/$1.stored" "$plain/$1"; then
+    return 0
+  fi
+  age -a -r "$recipient" -o "$stage/$1.age" "$plain/$1"
+}
+
+seal "$main_domain.plist"
+seal "$devices_domain.plist"
+seal Presets.v2.plist
+
+# All three are sealed before any is moved, so a failure above leaves every stored
+# copy as it was.
+set -- "$stage"/*.age
+[ -e "$1" ] || exit 0
+mv "$@" "$dest/"

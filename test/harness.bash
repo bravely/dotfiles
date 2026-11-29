@@ -4,7 +4,7 @@
 #
 #   setup / teardown   build a sandbox and check that no stub saw a call it does not
 #                      model. A file with its own setup() calls sandbox_init in it.
-#   claude-rc, gh-repo-profile, brewfile-sync, statusline
+#   claude-rc, gh-repo-profile, brewfile-sync, soundsource-export, statusline
 #                      functions named after the scripts, which run the script as
 #                      chezmoi installs it, inside the sandbox. `run claude-rc ensure`
 #                      reads as the command line.
@@ -12,6 +12,7 @@
 #   stub TOOL VERB..   configure or read back a stub: `stub gh route rulesets <<JSON`,
 #                      `stub launchctl calls`.
 #   hide TOOL...       the tool is not installed for the rest of the test.
+#   age_identity FILE  a new age key at FILE; prints the recipient that encrypts to it.
 #   chezmoi_source, chezmoi_config, chezmoi_apply, render
 #                      the real chezmoi, pointed at this repo (or a fixture) from the
 #                      sandbox's HOME, with no flag on any call.
@@ -27,8 +28,8 @@
 #   4. The kernel enforces it: every in_sandbox command runs under a macOS seatbelt
 #      profile (suite_write_profile below) that denies any write outside the test's
 #      tmpdir, any read or write in the real HOME except the repo under test, running
-#      the real launchctl, and the network. A script that reaches for an absolute path,
-#      or builds one, is refused by the OS, not by a convention.
+#      the real launchctl and defaults, and the network. A script that reaches for an
+#      absolute path, or builds one, is refused by the OS, not by a convention.
 
 REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
 
@@ -36,7 +37,7 @@ REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
 # does not exist for them: a script that starts using a new tool fails the suite
 # until the tool is added here, on purpose.
 suite_real_tools=(
-  awk bash cat chezmoi cmp cut env git grep head id jq mkdir mktemp mv plutil rm sed sh shasum tr unzip zsh
+  age age-keygen awk bash cat chezmoi cmp cut env git grep head id jq mkdir mktemp mv plutil rm sed sh shasum tr unzip zsh
 )
 
 setup()    { sandbox_init; }
@@ -131,7 +132,17 @@ hide() {
 claude-rc()       { in_sandbox "$SUITE_HOME/.local/bin/claude-rc" "$@"; }
 gh-repo-profile() { in_sandbox "$SUITE_HOME/.local/bin/gh-repo-profile" "$@"; }
 brewfile-sync()   { in_sandbox "$SUITE_HOME/.local/bin/brewfile-sync" "$@"; }
+soundsource-export() { in_sandbox "$SUITE_HOME/.local/bin/soundsource-export" "$@"; }
 statusline()      { in_sandbox "$SUITE_HOME/.claude/statusline.sh" "$@"; }
+
+# age_identity FILE: makes FILE (mode 600) a new age identity, the kind 1Password hands
+# out as ~/.config/chezmoi/key.txt, and prints the recipient that encrypts to it. age is
+# the real tool: it only reads and writes the files it is given.
+age_identity() {
+  mkdir -p "${1%/*}"
+  in_sandbox age-keygen -o "$1" 2>/dev/null || return 1
+  in_sandbox age-keygen -y "$1"
+}
 
 # stub TOOL VERB [ARGS...]: stdin passes through. Every stub answers `calls`, `sent`
 # and `fail`; the rest of the verbs are listed at the top of each file in stubs/.
@@ -284,8 +295,11 @@ suite_write_profile() {
 (deny file-read* file-write* (subpath (param "REAL_HOME")))
 (allow file-read* (subpath (param "REPO")))
 
-;; The tool that changes the real machine cannot be executed, by any path.
-(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/launchctl"))
+;; The tools that change the real machine cannot be executed, by any path. defaults
+;; matters most: it writes through cfprefsd, a service outside this process, which no
+;; file rule above could stop.
+(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/launchctl")
+                   (literal "/usr/bin/defaults"))
 
 ;; Nothing here needs the network, so nothing has it.
 (deny network*)

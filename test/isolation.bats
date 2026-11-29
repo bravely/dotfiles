@@ -47,8 +47,8 @@ resolve() {
 $SUITE_HOME/.local/bin/claude-rc:0" ]
 }
 
-@test "launchctl, gh, brew, claude, starship, sleep and curl resolve to stubs and to nothing else" {
-  for tool in launchctl gh brew claude starship sleep curl; do
+@test "launchctl, gh, brew, claude, starship, sleep, curl and defaults resolve to stubs and to nothing else" {
+  for tool in launchctl gh brew claude starship sleep curl defaults; do
     run in_sandbox sh -c 'IFS=:; for dir in $PATH; do [ -e "$dir/'$tool'" ] && echo "$dir/'$tool'"; done'
     [ "$status" -eq 0 ]
     [ -n "$output" ]
@@ -56,6 +56,20 @@ $SUITE_HOME/.local/bin/claude-rc:0" ]
       [ "$(resolve "$found")" = "$BATS_TEST_DIRNAME/stubs/$tool" ]
     done <<<"$output"
   done
+}
+
+@test "age and age-keygen are the real tools, and a key made in the sandbox round-trips in it" {
+  for tool in age age-keygen; do
+    run in_sandbox sh -c "command -v $tool"
+    [ "$status" -eq 0 ]
+    [ "$(resolve "$output")" != "$BATS_TEST_DIRNAME/stubs/$tool" ]
+  done
+  recipient=$(age_identity "$HOME/.config/chezmoi/key.txt")
+  [[ $recipient == age1* ]] || false
+  echo 'a secret' | in_sandbox age -a -r "$recipient" >"$HOME/sealed.age"
+  [ "$(head -1 "$HOME/sealed.age")" = '-----BEGIN AGE ENCRYPTED FILE-----' ]
+  run in_sandbox age -d -i "$HOME/.config/chezmoi/key.txt" "$HOME/sealed.age"
+  [ "$output" = 'a secret' ]
 }
 
 @test "a tool nobody listed does not exist: no wget, ssh, osascript or open" {
@@ -178,6 +192,12 @@ api repos/a/b --jq .a\\ \\|\\ .b" ]
 
 @test "the kernel refuses to run the real launchctl, even by absolute path" {
   run in_sandbox /bin/launchctl version
+  [ "$status" -ne 0 ]
+  [[ $output == *"Operation not permitted"* ]] || false
+}
+
+@test "the kernel refuses to run the real defaults, which would write the real user's preferences" {
+  run in_sandbox /usr/bin/defaults export com.apple.dock -
   [ "$status" -ne 0 ]
   [[ $output == *"Operation not permitted"* ]] || false
 }
