@@ -55,3 +55,15 @@ unguarded_assertions() {
   [ "$status" -eq 0 ]
   [[ $output == *"'ci' matches a job id in .github/workflows/test.yml"* ]] || false
 }
+
+@test "chezmoi does not install the stored SoundSource settings into HOME" {
+  SRC=$SANDBOX/source
+  mkdir -p "$SRC/soundsource"
+  echo 'ciphertext' >"$SRC/soundsource/Presets.v2.plist.age"
+  echo 'age1recipient' >"$SRC/soundsource/recipient.txt"
+  cat "$REPO_ROOT/.chezmoiignore" >"$SRC/.chezmoiignore"
+  chezmoi_config source="$SRC"
+  run in_sandbox chezmoi managed --path-style=relative
+  [ "$status" -eq 0 ]
+  [[ $output != *soundsource* ]] || false
+}
