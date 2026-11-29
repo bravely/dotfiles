@@ -1,12 +1,94 @@
 #:schema https://docs.jj-vcs.dev/latest/config-schema.json
 # jj's user config, its equivalent of ~/.gitconfig. `jj config path --user` shows
 # where jj reads it from. https://docs.jj-vcs.dev/latest/config/
+# Much of what follows is borrowed from David Crespo's config:
+# https://github.com/david-crespo/dotfiles/blob/main/jj/config.toml
 
 [user]
 name = "Jake Demarest-Mays"
 email = {{ .email | quote }}
 
-# An agent in one workspace can rewrite a revision another workspace has checked out, which
-# leaves that workspace stale. Update it on the next command instead of stopping to ask.
+[remotes.origin]
+# A bookmark made with `jj bookmark create` or `set` tracks origin from the start,
+# so the first `jj git push` needs no `--allow-new` or separate `jj bookmark track`.
+auto-track-created-bookmarks = "*"
+
+[ui]
+# Delta, like git's pager, picking up the side-by-side and line-number settings
+# from [delta] in ~/.gitconfig. Delta parses git-format diffs, hence :git.
+pager = "delta"
+diff-formatter = ":git"
+# Bare `jj` shows the log with the diffstat of the change I'm on.
+default-command = ["log", "--template", "home"]
+
 [snapshot]
+# When another workspace rewrites a commit this one has checked out (an agent in
+# a second workspace, say), update this workspace's files to match instead of
+# failing with "working copy is stale" until `jj workspace update-stale`.
 auto-update-stale = true
+
+[revsets]
+# The default log shows 2 ancestors of each mutable head, which hides where a
+# branch forked. This adds 4, plus 3 below every bookmark. divergent() surfaces
+# changes that now exist as two commits, but every fetch imports everyone's
+# *@origin bookmarks, so it's limited to changes I wrote or ones under @.
+log = "builtin_log() | ancestors(immutable_heads().., 4) | (divergent() & (mine() | ::@)) | ancestors(bookmarks(), 3)"
+# `jj bookmark advance` moves the branch I'm on up to @-, jj's `git commit` then
+# carry-the-branch-along. It prefers bookmarks above trunk: once trunk is merged
+# into a branch, main is a closest ancestor too and would otherwise move along.
+bookmark-advance-to = "@-"
+bookmark-advance-from = "coalesce(heads(bookmarks() & ::to ~ ::trunk()), trunk())"
+# Sign my unsigned commits as they're pushed (see [signing]).
+git-sign-on-push = "~signed() & mine()"
+
+[signing]
+# Sign at push time, not on every rewrite: jj rewrites commits constantly, and
+# each signature through 1Password can ask for approval. The same key and
+# program as git's in ~/.gitconfig.
+behavior = "drop"
+backend = "ssh"
+key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFO9fZ9+ST3WSFxlfTaIr1MIDLxT3OQFmsnd/Lw0zWBh"
+{{- if hasSuffix "WSL2" (get .chezmoi.kernel "osrelease") }}
+backends.ssh.program = "/mnt/c/Users/Jake/AppData/Local/1Password/app/8/op-ssh-sign-wsl"
+{{- else }}
+backends.ssh.program = "/Applications/1Password.app/Contents/MacOS/op-ssh-sign"
+{{- end }}
+# Used only to verify signatures, as git does.
+backends.ssh.allowed-signers = {{ joinPath .chezmoi.homeDir ".config/git/allowed_signers" | quote }}
+
+[revset-aliases]
+# Commits someone else wrote are immutable, so a rebase or squash can't rewrite
+# a colleague's commits on a branch we share. `trunk().. &` keeps the scan to
+# commits not yet in trunk. `--ignore-immutable` overrides it when I mean it.
+"immutable_heads()" = "builtin_immutable_heads() | (trunk().. & ~mine())"
+# Where a change (default @) branched off trunk: the base GitHub diffs a PR from.
+"fork(x)" = "fork_point(trunk() | x)"
+"fork()" = "fork_point(trunk() | @)"
+
+[fileset-aliases]
+# Lock files are noise in a local diff; `~lockfiles` drops them (see dt).
+'lockfiles' = 'glob:"**/package-lock.json" | glob:"**/yarn.lock" | glob:"**/pnpm-lock.yaml" | glob:"**/bun.lock" | glob:"**/Gemfile.lock" | glob:"**/mix.lock" | glob:"**/Cargo.lock"'
+
+[aliases]
+# The branch's whole diff against where it forked from trunk, like a GitHub PR's
+# Files tab or `git diff main...`. dt/dts skip lock files, dta/dtsa keep them.
+# `jj dt -f <rev>` diffs from another base instead, such as the PR below in a stack.
+dt = ["diff", "--from", "fork()", "~lockfiles"]
+dts = ["diff", "--stat", "--from", "fork()", "~lockfiles"]
+dta = ["diff", "--from", "fork()"]
+dtsa = ["diff", "--stat", "--from", "fork()"]
+# Squash change R into its parent, keeping the parent's description: `jj sq R`.
+sq = ["util", "exec", "--", "bash", "-c", 'jj squash -f "$1" -t "$1-" -u', "jj sq"]
+# Fold START and everything after it (or up to END) into START: `jj collapse START [END]`.
+collapse = ["util", "exec", "--", "bash", "-c", 'jj squash -f "$1"::"$2" -t "$1"', "jj collapse"]
+
+[template-aliases]
+# builtin_log_compact, plus the diffstat of this workspace's change when it has one.
+'home' = '''
+builtin_log_compact ++ if(
+  self.current_working_copy() && !self.empty(),
+  "\n" ++ self.diff().stat() ++ "\n"
+)
+'''
+# Show authors as the username part of their email, not the whole address.
+'format_short_signature(signature)' = 'signature.email().local()'
