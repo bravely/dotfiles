@@ -1,4 +1,4 @@
-#!/usr/bin/env -S deno run --no-prompt --allow-env=HOME,JJW_CD_FD --allow-read --allow-write --allow-run=jj,git
+#!/usr/bin/env -S deno run --quiet --no-config --no-prompt --allow-env=HOME,JJW_CD_FD,REX_SESSION,REX_BLOCK,TERM,COLORTERM,NO_COLOR --ignore-env --allow-read --allow-write --allow-run=jj,git,rex
 //
 // jjw-cmd: manage jj workspaces under ~/jj-workspaces. The `jjw` shell function
 // (oh-my-zsh/custom/jjw.zsh) wraps it so that a new workspace becomes the shell's
@@ -6,8 +6,16 @@
 //
 // Adapted from David Crespo's jjw:
 // https://github.com/david-crespo/dotfiles/blob/main/bin/jjw.ts
+//
+// The flags: --no-config, because Deno would take a package.json above the installed script,
+// such as ~/package.json, for the script's own and look for its npm imports beside it.
+// --ignore-env, because Inquirer reads more of the environment than the variables named here,
+// and sees the rest as unset. --quiet, because outside Rex, where rex is not on PATH, Deno
+// would say so on every run.
 
+import type { KeypressEvent } from "npm:@inquirer/core@12.1.1"
 import { basename, dirname, join, resolve } from "node:path"
+import process from "node:process"
 
 interface Finished {
   success: boolean
@@ -20,6 +28,12 @@ async function run(command: string, args: string[], cwd?: string): Promise<Finis
   const out = await new Deno.Command(command, { args, cwd, stdin: "null" }).output()
   const text = new TextDecoder()
   return { success: out.success, stdout: text.decode(out.stdout), stderr: text.decode(out.stderr) }
+}
+
+/** Runs a command on the terminal, which it reads from and writes to itself. Throws if it fails. */
+async function runOnTerminal(command: string, args: string[], cwd: string): Promise<void> {
+  const { success } = await new Deno.Command(command, { args, cwd }).spawn().status
+  if (!success) throw new Error(`"${command} ${args.join(" ")}" failed`)
 }
 
 /** Runs a command and sends what it printed to stderr, so stdout stays for the path. */
@@ -291,10 +305,10 @@ async function findWorkspaces(workspaces: Workspace[], targets: string[]): Promi
   }))
 }
 
-/** Throws unless `workspace` can go: it is not the default workspace, nor the one the command runs in. */
-function checkRemovable({ name, current }: Workspace): void {
-  if (name === "default") throw new Error("can't remove the default workspace")
-  if (current) throw new Error(`can't remove ${name}: it is the workspace you are in`)
+/** Why `workspace` can't go, when it is the default workspace or the one the command runs in. */
+function removalRefusal({ name, current }: Workspace): string | undefined {
+  if (name === "default") return "can't remove the default workspace"
+  if (current) return `can't remove ${name}: it is the workspace you are in`
 }
 
 /** Deletes each workspace's folder. For one that jj has no folder for, says so on stderr. */
@@ -314,13 +328,10 @@ async function pruneGitWorktrees(): Promise<void> {
 }
 
 /**
- * Removes the named workspaces. By default jj records each working copy in a commit, forgets the
+ * Removes the workspaces. By default jj records each working copy in a commit, forgets the
  * workspace and deletes its folder. With `discard` the working copy goes unrecorded.
  */
-async function removeWorkspaces({ discard, targets }: RemoveOptions): Promise<void> {
-  const workspaces = await listWorkspaces()
-  const selected = await findWorkspaces(workspaces, targets)
-  selected.forEach(checkRemovable)
+async function removeWorkspaces(selected: Workspace[], discard: boolean): Promise<void> {
   const names = selected.map(({ name }) => name)
   if (discard) {
     await runVisibly("jj", ["workspace", "forget", ...names])
@@ -329,9 +340,215 @@ async function removeWorkspaces({ discard, targets }: RemoveOptions): Promise<vo
   await pruneGitWorktrees()
 }
 
+/** Removes the workspaces the targets name or give the folders of, if every one of them can go. */
+async function removeTargets({ discard, targets }: RemoveOptions): Promise<void> {
+  const selected = await findWorkspaces(await listWorkspaces(), targets)
+  const refusal = selected.map(removalRefusal).find((reason) => reason)
+  if (refusal) throw new Error(refusal)
+  await removeWorkspaces(selected, discard)
+}
+
+/** Runs Rex's command-line tool and returns what it printed. Rex puts it on the PATH of the terminals it opens. */
+async function rex(...args: string[]): Promise<string> {
+  const { success, stdout, stderr } = await run("rex", args).catch((error) => {
+    throw error instanceof Deno.errors.NotFound ? new Error("rex is not on PATH") : error
+  })
+  if (!success) throw new Error(`"rex ${args.join(" ")}" failed: ${stderr.trim()}`)
+  return stdout
+}
+
+/** Opens `dir` in a new tab of the Rex terminal this runs in, right after this one, and shows it. */
+async function openRexTab(dir: string): Promise<void> {
+  const session = Deno.env.get("REX_SESSION")
+  const block = Deno.env.get("REX_BLOCK")
+  if (!session || !block) throw new Error("not in a Rex terminal")
+  const [here, created]: [{ block: { window_id: string } }, { window_id: string }] = await Promise.all([
+    rex("block", "inspect", "-s", session, block, "--json").then(JSON.parse),
+    rex("window", "new", "-s", session, "-c", dir, "--json").then(JSON.parse),
+  ])
+  await rex("window", "move", "-s", session, created.window_id, "--after", here.block.window_id)
+  // `rex window new` makes the tab active only on the server, so ask the app to show it.
+  // Without -C, rex picks the app when exactly one is connected.
+  await rex("do", "session.select", `session_id=${session}`, `window_id=${created.window_id}`)
+}
+
+/**
+ * Inquirer's modules, imported here and not at the top of the file, since only the picker uses them.
+ * That way `create`, `ls` and `rm` run with none of its packages cached, and with no network to fetch them.
+ */
+async function loadInquirer() {
+  const [core, { default: confirm }, { default: input }] = await Promise.all([
+    import("npm:@inquirer/core@12.1.1"),
+    import("npm:@inquirer/confirm@6.4.1"),
+    import("npm:@inquirer/input@5.2.1"),
+  ])
+  return { ...core, confirm, input }
+}
+
+/** Everything the picker uses of Inquirer, as `loadInquirer` returns it. */
+type Inquirer = Awaited<ReturnType<typeof loadInquirer>>
+
+/** What a key in the picker does with the highlighted workspace. */
+type PickerAction = "cd" | "new" | "open" | "log" | "remove"
+
+/**
+ * The keys that end the picker, each with its action and its label in the hint line, in the
+ * order the hints list them. Esc is another q.
+ */
+const pickerKeys: { key: string; action: PickerAction | "quit"; label: string }[] = [
+  { key: "enter", action: "cd", label: "cd" },
+  { key: "n", action: "new", label: "new" },
+  { key: "o", action: "open", label: "open in new tab" },
+  { key: "l", action: "log", label: "log" },
+  { key: "d", action: "remove", label: "remove" },
+  { key: "q", action: "quit", label: "quit" },
+]
+
+/** The name a keypress has in `pickerKeys`. A letter typed with shift is a capital. */
+function pickerKeyName(key: KeypressEvent, { isEnterKey }: Inquirer): string | undefined {
+  if (isEnterKey(key)) return "enter"
+  if (key.name === "escape") return "q"
+  if (!key.ctrl) return key.shift ? key.name.toUpperCase() : key.name
+}
+
+/** The row the picker ended on, and what to do with its workspace. */
+interface Picked {
+  index: number
+  action: PickerAction
+}
+
+interface PickerConfig {
+  rows: string[]
+  initialIndex: number
+  /** How many rows fit on the screen at once. */
+  pageSize: number
+}
+
+/**
+ * The workspace list as an Inquirer prompt, with a line under it that lists `pickerKeys`. j, k,
+ * the arrows and Page Up and Down move, and the keys in `pickerKeys` end it on the highlighted
+ * row, or with nothing picked for q.
+ */
+function workspacePrompt(inquirer: Inquirer) {
+  const { createPrompt, isDownKey, isUpKey, makeTheme, useKeypress, usePagination, useState } = inquirer
+  return createPrompt<Picked | undefined, PickerConfig>((config, done) => {
+    const theme = makeTheme()
+    const [active, setActive] = useState(config.initialIndex)
+    const [picked, setPicked] = useState(false)
+    const last = config.rows.length - 1
+
+    useKeypress((key) => {
+      const name = pickerKeyName(key, inquirer)
+      const action = pickerKeys.find((entry) => entry.key === name)?.action
+      if (action) {
+        setPicked(true)
+        done(action === "quit" ? undefined : { index: active, action })
+      } else if (isUpKey(key, ["vim"])) setActive(Math.max(0, active - 1))
+      else if (isDownKey(key, ["vim"])) setActive(Math.min(last, active + 1))
+      else if (key.name === "pageup") setActive(Math.max(0, active - config.pageSize))
+      else if (key.name === "pagedown") setActive(Math.min(last, active + config.pageSize))
+    })
+
+    const page = usePagination({
+      items: config.rows,
+      active,
+      pageSize: config.pageSize,
+      loop: false,
+      renderItem: ({ item, isActive }) => isActive ? `${theme.style.highlight("❯")} ${item}` : `  ${item}`,
+    })
+
+    // Whatever the action, leave no trace of the picker.
+    if (picked) return ""
+    const hints = pickerKeys.map(({ key, label }) => `${key} ${theme.style.help(label)}`).join(theme.style.help(" · "))
+    return [`${theme.style.message("Workspaces", "idle")}\n${page}`, hints]
+  })
+}
+
+/** Asks for a row of `rows` and an action for it. Undefined when the picker is quit. */
+async function pickRow(inquirer: Inquirer, rows: string[], initialIndex: number): Promise<Picked | undefined> {
+  try {
+    // Leave room for the message and hint lines.
+    const pageSize = Math.max(3, (process.stdout.rows ?? 24) - 3)
+    return await workspacePrompt(inquirer)({ rows, initialIndex, pageSize })
+  } catch (error) {
+    if (error instanceof inquirer.ExitPromptError) return undefined
+    throw error
+  }
+}
+
+/** A yes-or-no question that defaults to no. Ctrl+C is a no too. */
+async function confirmed({ confirm, ExitPromptError }: Inquirer, message: string): Promise<boolean> {
+  try {
+    return await confirm({ message, default: false }, { clearPromptOnDone: true })
+  } catch (error) {
+    if (error instanceof ExitPromptError) return false
+    throw error
+  }
+}
+
+/** The answer to `prompt`. Ctrl+C there exits, as it would anywhere else. */
+async function exitOnCancel<T>({ ExitPromptError }: Inquirer, prompt: Promise<T>): Promise<T> {
+  try {
+    return await prompt
+  } catch (error) {
+    if (error instanceof ExitPromptError) Deno.exit(130)
+    throw error
+  }
+}
+
+/** The folder of `workspace`. Throws for one that jj has no folder recorded for. */
+function folderOf({ name, root }: Workspace): string {
+  if (root === null) throw new Error(`jj has no folder recorded for ${name}`)
+  return root
+}
+
+/**
+ * The picker behind bare `jjw` and `jjw cd`: the workspaces as a list, starting on the current
+ * one. A key that changes the list shows it again, on the same row. Without a terminal to read
+ * keys from it would wait forever, so it refuses to start.
+ */
+async function pickWorkspace(): Promise<void> {
+  if (!Deno.stdin.isTerminal()) throw new UsageError("the picker needs a terminal to read keys from")
+  const inquirer = await loadInquirer()
+  let initialIndex: number | undefined
+  while (true) {
+    const workspaces = await listWorkspaces()
+    const currentIndex = Math.max(0, workspaces.findIndex(({ current }) => current))
+    const picked = await pickRow(
+      inquirer,
+      formatRows(workspaces),
+      Math.min(initialIndex ?? currentIndex, workspaces.length - 1),
+    )
+    if (!picked) return
+    const workspace = workspaces[picked.index]
+    switch (picked.action) {
+      case "cd":
+        return printPath(folderOf(workspace))
+      case "new": {
+        const name = await exitOnCancel(inquirer, inquirer.input({ message: "Name (empty for next number)" }))
+        return printPath(await createWorkspace({ name: name.trim() || undefined, revisions: [] }))
+      }
+      case "open":
+        return await openRexTab(folderOf(workspace))
+      case "log":
+        return await runOnTerminal("jj", ["log"], folderOf(workspace))
+      case "remove": {
+        // It refuses what rm refuses, and asks first: a keypress in a list is easy to hit by accident.
+        const refusal = removalRefusal(workspace)
+        if (refusal) console.error(`jjw-cmd: ${refusal}`)
+        else if (await confirmed(inquirer, `Delete ${workspace.root ?? workspace.name}?`)) {
+          await removeWorkspaces([workspace], false)
+        }
+        initialIndex = picked.index
+      }
+    }
+  }
+}
+
 const usage = `Usage: jjw-cmd create [name] [-r <revset>]...
        jjw-cmd ls
        jjw-cmd rm [--discard] <name-or-path>...
+       jjw-cmd [cd]
 
   create, c   Make a jj workspace at ~/jj-workspaces/<repo>-<name>, or <repo>-<n> for the
               lowest free number n, with its parents set by each -r.
@@ -343,16 +560,24 @@ const usage = `Usage: jjw-cmd create [name] [-r <revset>]...
               each working copy in a commit, forgets the workspace and deletes its folder.
               With --discard the working copy is not recorded first, so what no jj command has
               recorded yet is lost. Nothing is removed unless every argument names a workspace
-              other than the default one and the one the command runs in.`
+              other than the default one and the one the command runs in.
+  cd          Pick a workspace from the ls rows, the same as no subcommand, with j, k and the
+              arrows. Enter hands its folder to the jjw shell function to cd into; n makes a
+              new workspace and does the same; o opens it in a new tab of the Rex terminal
+              this runs in; l shows its jj log; d removes it as rm does, after asking; q or
+              Esc quits. Needs a terminal.`
 
 try {
   const [subcommand, ...args] = Deno.args
-  if (subcommand === "create" || subcommand === "c") printPath(await createWorkspace(parseCreateArgs(args)))
+  if (subcommand === undefined || subcommand === "cd") {
+    rejectArguments(args)
+    await pickWorkspace()
+  } else if (subcommand === "create" || subcommand === "c") printPath(await createWorkspace(parseCreateArgs(args)))
   else if (subcommand === "ls") {
     rejectArguments(args)
     await printWorkspaces()
-  } else if (subcommand === "rm") await removeWorkspaces(parseRemoveArgs(args))
-  else throw new UsageError(subcommand ? `unknown subcommand: ${subcommand}` : "missing subcommand")
+  } else if (subcommand === "rm") await removeTargets(parseRemoveArgs(args))
+  else throw new UsageError(`unknown subcommand: ${subcommand}`)
 } catch (error) {
   const message = `jjw-cmd: ${(error as Error).message}`
   if (error instanceof UsageError) {

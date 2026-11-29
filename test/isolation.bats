@@ -47,8 +47,8 @@ resolve() {
 $SUITE_HOME/.local/bin/claude-rc:0" ]
 }
 
-@test "launchctl, gh, brew, claude, starship, sleep and curl resolve to stubs and to nothing else" {
-  for tool in launchctl gh brew claude starship sleep curl; do
+@test "launchctl, gh, brew, claude, starship, sleep, curl and rex resolve to stubs and to nothing else" {
+  for tool in launchctl gh brew claude starship sleep curl rex; do
     run in_sandbox sh -c 'IFS=:; for dir in $PATH; do [ -e "$dir/'$tool'" ] && echo "$dir/'$tool'"; done'
     [ "$status" -eq 0 ]
     [ -n "$output" ]
@@ -197,6 +197,22 @@ api repos/a/b --jq .a\\ \\|\\ .b" ]
   [[ $output == *"Operation not permitted"* ]] || false
   run confined /usr/bin/stat "$main/.claude/settings.json"
   [ "$status" -ne 0 ]
+}
+
+@test "on_terminal gives the command a terminal, under the same seatbelt: a write outside the sandbox is refused" {
+  run on_terminal 'expect done' sh -c "[ -t 0 ] && [ -t 1 ] && echo on a terminal; echo x >'$BATS_SUITE_TMPDIR/terminal-canary'; echo done"
+  [ "$status" -eq 0 ]
+  [[ $output == *"on a terminal"* ]] || false
+  [[ $output == *"Operation not permitted"* ]] || false
+  [ ! -e "$BATS_SUITE_TMPDIR/terminal-canary" ]
+}
+
+@test "the Deno packages a test's HOME links to are the suite's, and the kernel refuses a write to them" {
+  [ "$(readlink "$HOME/Library/Caches/deno/npm")" = "$SUITE_DENO_NPM" ]
+  run in_sandbox sh -c "echo x >'$HOME/Library/Caches/deno/npm/planted'"
+  [ "$status" -ne 0 ]
+  [[ $output == *"Operation not permitted"* ]] || false
+  [ ! -e "$SUITE_DENO_NPM/planted" ]
 }
 
 @test "the kernel refuses to run the real launchctl, even by absolute path" {
