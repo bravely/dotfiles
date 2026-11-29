@@ -249,7 +249,10 @@ home inside the test's own temporary directory, and a `PATH` that lists only the
 tools in `test/harness.bash` and the stubs. On top of that, macOS's sandbox refuses it
 any write outside that directory, any access to your real home (the repo under test
 excepted), the network, and the real `launchctl`. The live LaunchAgents,
-`~/.claude.json` and your GitHub settings are out of reach by construction.
+`~/.claude.json` and your GitHub settings are out of reach by construction. One
+allowance: chezmoi stats every entry of its source, so a file the repo links to
+elsewhere in your home, as a jj workspace links `.claude/settings.local.json` to the
+main checkout's, can be stat'ed. It still can't be read.
 `test/isolation.bats` tests those promises. If it fails, trust no other result.
 
 To test a new script, add `test/<name>.bats` (`test/repo.bats` fails until you do),
