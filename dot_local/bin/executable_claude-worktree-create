@@ -1,0 +1,31 @@
+#!/usr/bin/env zsh
+#
+# claude-worktree-create -- Claude Code's WorktreeCreate hook. It makes the worktree a
+# session runs in a jj workspace, through jjw-cmd, instead of a plain git worktree, so
+# jj in the session acts on the session's own working copy.
+#
+# Claude Code writes JSON with the session's `name` and `cwd` to stdin and takes the last
+# line of stdout as the worktree's path. Any non-zero exit fails the session's creation.
+
+emulate -R zsh
+setopt errexit nounset pipefail
+
+# A hook may start without mise's shims or Homebrew on PATH, and jjw-cmd needs deno, jj
+# and git. Mise and ~/.local/bin go first, so they win; Homebrew only fills in what is missing.
+typeset -U path
+path=("$HOME/.local/share/mise/shims" "$HOME/.local/bin" $path /opt/homebrew/bin /usr/local/bin)
+
+typeset -r PROGRAM=${0:t}
+
+input=$(cat)
+# field NAME: what the hook input holds under NAME, which has to be a non-empty string.
+field() { jq -er --arg field $1 '.[$field] | strings | select(. != "")' <<<$input }
+{ name=$(field name) && cwd=$(field cwd) } || {
+  print -u2 -r -- "$PROGRAM: the hook input has no name or cwd"
+  exit 1
+}
+
+# The workspace starts from trunk(). With no remote default bookmark, jj's trunk() is the
+# empty root commit, so it starts from the checkout's parent commit (git's HEAD) instead.
+cd -- "$cwd" || exit 1
+exec jjw-cmd create -r 'coalesce(trunk() ~ root(), @-)' "$name"
