@@ -1,0 +1,117 @@
+#!/bin/sh
+#
+# Put my SoundSource settings on this Mac. SoundSource (Rogue Amoeba's menu bar
+# audio app) has no export feature, so soundsource-export copies the settings worth
+# keeping into soundsource/ in this repo, encrypted with age because the repo is
+# public, and this script decrypts them and merges them back in.
+#
+# It runs on every apply and decides for itself, because chezmoi's run_onchange would
+# not run it again once the key arrives. On a new Mac the first apply has neither age
+# (brew bundle installs it, after the first apply) nor the key (1Password has it, and
+# is set up after that), so until both exist this says so and changes nothing. After
+# that it applies the stored copies once per change: ~/.local/state/soundsource/applied
+# holds the hash of the copies last applied, written only once everything has worked.
+
+set -eu
+
+stored="{{ .chezmoi.sourceDir }}/soundsource"
+folder="$HOME/Library/Application Support/SoundSource"
+identity="$HOME/.config/chezmoi/key.txt"
+state="$HOME/.local/state/soundsource"
+copies='com.rogueamoeba.soundsource.plist com.rogueamoeba.device-overrides.plist Presets.v2.plist'
+
+if ! command -v age >/dev/null 2>&1; then
+  echo "soundsource: skipped, age is not installed yet (brew bundle installs it); apply again afterwards"
+  exit 0
+fi
+if [ ! -f "$identity" ]; then
+  echo "soundsource: skipped, no age key at $identity; copy it from 1Password to there, then apply again"
+  exit 0
+fi
+
+# What is stored now: one hash for the three copies, in a fixed order.
+for copy in $copies; do
+  [ -f "$stored/$copy.age" ] || { echo "soundsource: no stored copy at $stored/$copy.age" >&2; exit 1; }
+done
+hash=$(for copy in $copies; do cat "$stored/$copy.age"; done | shasum -a 256 | cut -d ' ' -f 1)
+[ ! -f "$state/applied" ] || [ "$(cat "$state/applied")" != "$hash" ] || exit 0
+
+# Set once SoundSource has been quit, so it is started again however this ends.
+relaunch=
+# The file being written (the presets copy, then the marker), until it is renamed
+# into place.
+partial=
+
+# Decrypted settings live only in $tmp, private to this user, and are removed on the way out.
+umask 077
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/soundsource.XXXXXX")
+finish() {
+  rm -rf "$tmp"
+  [ -z "$partial" ] || rm -f "$partial"
+  [ -z "$relaunch" ] || open -a SoundSource
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+
+mkdir "$tmp/plain"
+for copy in $copies; do
+  age -d -i "$identity" -o "$tmp/plain/$copy" "$stored/$copy.age" ||
+    { echo "soundsource: could not decrypt $stored/$copy.age with $identity" >&2; exit 1; }
+done
+
+# A plutil key path for a top-level key: a dot would split the path, so it is escaped.
+key_path() { printf '%s' "$1" | sed 's/\./\\./g'; }
+
+# merge DOMAIN: every top-level key of the stored copy replaces that key in the live
+# domain, and every other live key stays. A domain replaced outright would lose the
+# license key, and any device the repo has never heard of. defaults rather than the
+# plist file, because cfprefsd caches preferences and would write the old ones back.
+# A domain nothing has written yet exports as an empty dictionary, so a new Mac works.
+merge() {
+  defaults export "$1" - >"$tmp/live.plist"
+  # The stored dictionary under a key of its own, because plutil lists a dictionary's
+  # keys one per line, with no newline after the last.
+  plutil -create xml1 "$tmp/wrapped.plist"
+  plutil -insert stored -xml "$(cat "$tmp/plain/$1.plist")" "$tmp/wrapped.plist"
+  plutil -extract stored raw -o "$tmp/keys" "$tmp/wrapped.plist"
+  while IFS= read -r key || [ -n "$key" ]; do
+    path=$(key_path "$key")
+    plutil -extract "$path" xml1 -o "$tmp/value.plist" "$tmp/plain/$1.plist"
+    plutil -replace "$path" -xml "$(cat "$tmp/value.plist")" "$tmp/live.plist"
+  done <"$tmp/keys"
+  defaults import "$1" "$tmp/live.plist"
+}
+
+# A running SoundSource rewrites its own settings as it runs and when it quits, which
+# would undo the merge, so it is quit first and started again at the end.
+if pgrep -x SoundSource >/dev/null 2>&1; then
+  osascript -e 'tell application "SoundSource" to quit' ||
+    { echo "soundsource: could not ask SoundSource to quit" >&2; exit 1; }
+  waited=0
+  while pgrep -x SoundSource >/dev/null 2>&1; do
+    [ "$waited" -lt 20 ] || { echo "soundsource: SoundSource did not quit; quit it and apply again" >&2; exit 1; }
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  relaunch=1
+fi
+
+merge com.rogueamoeba.soundsource
+merge com.rogueamoeba.device-overrides
+
+# The presets are a plain file, not a defaults domain, and replace this Mac's whole
+# file. A copy beside the final name is renamed over it, so a failed run leaves the
+# old presets.
+mkdir -p "$folder"
+partial=$(mktemp "$folder/.Presets.v2.XXXXXX")
+cat "$tmp/plain/Presets.v2.plist" >"$partial"
+mv -f "$partial" "$folder/Presets.v2.plist"
+partial=
+
+# Done, so the next apply has nothing to do until the stored copies change. Last, so a
+# run that failed anywhere above is tried again.
+mkdir -p "$state"
+partial=$(mktemp "$state/.applied.XXXXXX")
+printf '%s\n' "$hash" >"$partial"
+mv -f "$partial" "$state/applied"
+partial=

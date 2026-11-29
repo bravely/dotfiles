@@ -47,8 +47,8 @@ resolve() {
 $SUITE_HOME/.local/bin/claude-rc:0" ]
 }
 
-@test "launchctl, gh, brew, claude, starship, sleep, curl and defaults resolve to stubs and to nothing else" {
-  for tool in launchctl gh brew claude starship sleep curl defaults; do
+@test "launchctl, gh, brew, claude, starship, sleep, curl, defaults, pgrep, osascript and open resolve to stubs and to nothing else" {
+  for tool in launchctl gh brew claude starship sleep curl defaults pgrep osascript open; do
     run in_sandbox sh -c 'IFS=:; for dir in $PATH; do [ -e "$dir/'$tool'" ] && echo "$dir/'$tool'"; done'
     [ "$status" -eq 0 ]
     [ -n "$output" ]
@@ -72,8 +72,8 @@ $SUITE_HOME/.local/bin/claude-rc:0" ]
   [ "$output" = 'a secret' ]
 }
 
-@test "a tool nobody listed does not exist: no wget, ssh, osascript or open" {
-  for tool in wget ssh nc osascript open; do
+@test "a tool nobody listed does not exist: no wget, ssh or nc" {
+  for tool in wget ssh nc; do
     run in_sandbox sh -c "command -v $tool"
     [ "$status" -ne 0 ]
   done
@@ -196,10 +196,12 @@ api repos/a/b --jq .a\\ \\|\\ .b" ]
   [[ $output == *"Operation not permitted"* ]] || false
 }
 
-@test "the kernel refuses to run the real defaults, which would write the real user's preferences" {
-  run in_sandbox /usr/bin/defaults export com.apple.dock -
-  [ "$status" -ne 0 ]
-  [[ $output == *"Operation not permitted"* ]] || false
+@test "the kernel refuses to run the real defaults, osascript or open, which would act on the real machine" {
+  for tool in /usr/bin/defaults /usr/bin/osascript /usr/bin/open; do
+    run in_sandbox $tool -h
+    [ "$status" -ne 0 ]
+    [[ $output == *"Operation not permitted"* ]] || false
+  done
 }
 
 @test "the kernel refuses a network connection, not just a proxy setting" {

@@ -9,6 +9,10 @@
 #   import DOMAIN FILE|-   the plist at FILE (or on stdin, for `-`) REPLACES the whole
 #                          domain, as the real one does. A file that is not a plist exits 1.
 #
+# One hazard is modelled on purpose: an import while SoundSource is running exits 1.
+# The real import would succeed, and then the app, which rewrites its own preferences
+# as it runs and quits, would race it, so a script has to quit the app first.
+#
 # Verbs for tests:
 #   set DOMAIN         stdin becomes the domain's contents
 #   get DOMAIN         the domain's contents as an XML plist (an empty one if unset)
@@ -33,6 +37,9 @@ write_domain() {
   plutil -convert xml1 -o "$file" "$2"
 }
 
+# True while pgrep's stub says SoundSource is running.
+soundsource_running() { STUB_CTL=1 "$STUB_HOME/pgrep" running | grep -qxF SoundSource; }
+
 behave() {
   local source
   case ${1-} in
@@ -41,6 +48,10 @@ behave() {
       read_domain "$2" ;;
     import)
       [ $# -eq 3 ] || stub_unexpected "$@"
+      if soundsource_running; then
+        echo "defaults: SoundSource is running and would overwrite this import" >&2
+        return 1
+      fi
       source=$3
       if [ "$3" = - ]; then source=$STUB_DIR/scratch.plist; cat >"$source"; fi
       plutil -lint -s "$source" >/dev/null 2>&1 ||

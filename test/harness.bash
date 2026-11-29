@@ -28,8 +28,9 @@
 #   4. The kernel enforces it: every in_sandbox command runs under a macOS seatbelt
 #      profile (suite_write_profile below) that denies any write outside the test's
 #      tmpdir, any read or write in the real HOME except the repo under test, running
-#      the real launchctl and defaults, and the network. A script that reaches for an
-#      absolute path, or builds one, is refused by the OS, not by a convention.
+#      the real launchctl, defaults, osascript and open, and the network. A script that
+#      reaches for an absolute path, or builds one, is refused by the OS, not by a
+#      convention.
 
 REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
 
@@ -297,9 +298,10 @@ suite_write_profile() {
 
 ;; The tools that change the real machine cannot be executed, by any path. defaults
 ;; matters most: it writes through cfprefsd, a service outside this process, which no
-;; file rule above could stop.
+;; file rule above could stop. osascript and open quit and start the real apps.
 (deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/launchctl")
-                   (literal "/usr/bin/defaults"))
+                   (literal "/usr/bin/defaults") (literal "/usr/bin/osascript")
+                   (literal "/usr/bin/open"))
 
 ;; Nothing here needs the network, so nothing has it.
 (deny network*)
