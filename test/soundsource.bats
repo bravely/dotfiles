@@ -423,3 +423,23 @@ WATCHED
   run grep -c 'sha256sum' "$HOME/run.sh"
   [ "$output" = 0 ]
 }
+
+@test "this repo's own stored copies are age ciphertext with no plaintext plist, license key or device address, and the script renders from them" {
+  chezmoi_config
+  repo_stored=$REPO_ROOT/soundsource
+  [ "$(names "$repo_stored")" = "Presets.v2.plist.age
+$DEVICES.plist.age
+$MAIN.plist.age
+recipient.txt" ]
+  for copy in Presets.v2.plist.age $DEVICES.plist.age $MAIN.plist.age; do
+    [ "$(head -1 "$repo_stored/$copy")" = '-----BEGIN AGE ENCRYPTED FILE-----' ]
+    [ "$(tail -1 "$repo_stored/$copy")" = '-----END AGE ENCRYPTED FILE-----' ]
+  done
+  run grep -rlE '<plist|<key>|registrationInfo|([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}' "$repo_stored"
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '' "$repo_stored/recipient.txt")" -eq 1 ]
+  grep -Eqx 'age1[0-9a-z]{58}' "$repo_stored/recipient.txt"
+  render_script
+  run in_sandbox sh -n "$HOME/run.sh"
+  [ "$status" -eq 0 ]
+}
