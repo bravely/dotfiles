@@ -225,6 +225,23 @@ shop-b" ]
 shop-foo" ]
 }
 
+@test "create in a jj repo whose main checkout's workspace was renamed names and links after the main checkout, from any workspace" {
+  local_files_repo shop
+  cd "$HOME/dev/shop"
+  in_sandbox jj workspace rename main
+  run --separate-stderr jjw-cmd create a
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-a" ]
+  cd "$HOME/jj-workspaces/shop-a"
+  run --separate-stderr jjw-cmd create b
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-b" ]
+  [ "$(readlink "$HOME/jj-workspaces/shop-b/CLAUDE.local.md")" = "$HOME/dev/shop/CLAUDE.local.md" ]
+  [ "$(workspace_names)" = "main
+shop-a
+shop-b" ]
+}
+
 @test "create outside any repository fails and creates nothing" {
   mkdir -p "$HOME/dev/plain"
   cd "$HOME/dev/plain"
@@ -339,6 +356,15 @@ shop-foo" ]
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ $stderr == *"Usage: jjw-cmd create"* ]] || false
+}
+
+@test "help, --help and -h print the usage to stdout and succeed" {
+  for arguments in help --help -h; do
+    run --separate-stderr jjw-cmd $arguments
+    [ "$status" -eq 0 ]
+    [[ $output == "Usage: jjw-cmd create"*"jjw-cmd rm [--discard] <name-or-path>..."* ]] || false
+    [ -z "$stderr" ]
+  done
 }
 
 @test "c is short for create" {
@@ -525,12 +551,95 @@ Another body."
       run --separate-stderr jjw-cmd rm $option shop-b default
       [ "$status" -eq 1 ]
       [ -z "$output" ]
-      [[ $stderr == *"can't remove the default workspace"* ]] || false
+      [[ $stderr == *"can't remove default: it is the main checkout, which holds the repo"* ]] || false
       [ "$(workspace_names)" = "default
 shop-a
 shop-b" ]
       [ -d "$HOME/jj-workspaces/shop-b" ]
     done
+  done
+}
+
+@test "rm refuses the main checkout under any name, by name or by path, and removes nothing, even a valid name beside it" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  put_file "$HOME/dev/shop/unsaved.txt" "unsaved work"
+  in_sandbox jj workspace rename main
+  mkdir -p "$HOME/jj-workspaces"
+  for name in a b; do in_sandbox jj workspace add "$HOME/jj-workspaces/shop-$name"; done
+  cd "$HOME/jj-workspaces/shop-a"
+  for target in main "$HOME/dev/shop"; do
+    for option in "" --discard; do
+      run --separate-stderr jjw-cmd rm $option shop-b "$target"
+      [ "$status" -eq 1 ]
+      [ -z "$output" ]
+      [[ $stderr == *"can't remove main: it is the main checkout, which holds the repo"* ]] || false
+      [ "$(workspace_names)" = "main
+shop-a
+shop-b" ]
+      [ -d "$HOME/dev/shop/.jj/repo" ]
+      [ -d "$HOME/dev/shop/.git" ]
+      [ "$(cat "$HOME/dev/shop/unsaved.txt")" = "unsaved work" ]
+      [ -d "$HOME/jj-workspaces/shop-b" ]
+    done
+  done
+}
+
+@test "rm takes a workspace named default when it is not the main checkout" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  in_sandbox jj workspace rename main
+  mkdir -p "$HOME/jj-workspaces"
+  in_sandbox jj workspace add --name default "$HOME/jj-workspaces/shop-other"
+  put_file "$HOME/jj-workspaces/shop-other/unsaved.txt" "unsaved work"
+  run --separate-stderr jjw-cmd rm default
+  [ "$status" -eq 0 ]
+  [ "$(workspace_names)" = main ]
+  [ ! -e "$HOME/jj-workspaces/shop-other" ]
+  [ "$(recorded_content unsaved.txt)" = "unsaved work" ]
+}
+
+@test "rm refuses a workspace whose deleted folder's path now holds another repo's workspace, and removes nothing" {
+  # Two repos whose folders share a name get workspaces at the same paths.
+  colocated_repo work/api
+  colocated_repo oss/api
+  cd "$HOME/dev/work/api"
+  jjw-cmd create keep
+  jjw-cmd create review
+  rm -rf "$HOME/jj-workspaces/api-review"
+  (cd "$HOME/dev/oss/api" && jjw-cmd create review)
+  put_file "$HOME/jj-workspaces/api-review/unsaved.txt" "unsaved oss work"
+  for target in api-review "$HOME/jj-workspaces/api-review"; do
+    for option in "" --discard; do
+      run --separate-stderr jjw-cmd rm $option api-keep "$target"
+      [ "$status" -eq 1 ]
+      [ -z "$output" ]
+      [[ $stderr == *"can't remove api-review: $HOME/jj-workspaces/api-review is not a workspace of this repo"* ]] || false
+      [ "$(cat "$HOME/jj-workspaces/api-review/unsaved.txt")" = "unsaved oss work" ]
+      [ "$(workspace_names)" = "api-keep
+api-review
+default" ]
+      [ -d "$HOME/jj-workspaces/api-keep" ]
+      [ "$(cd "$HOME/dev/oss/api" && workspace_names)" = "api-review
+default" ]
+    done
+  done
+}
+
+@test "rm refuses a workspace whose deleted folder's path now holds a folder that is no jj workspace, and removes nothing" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  rm -rf "$HOME/jj-workspaces/shop-a"
+  put_file "$HOME/jj-workspaces/shop-a/notes.txt" "someone's notes"
+  for option in "" --discard; do
+    run --separate-stderr jjw-cmd rm $option shop-a
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ $stderr == *"can't remove shop-a: $HOME/jj-workspaces/shop-a is not a workspace of this repo"* ]] || false
+    [ "$(cat "$HOME/jj-workspaces/shop-a/notes.txt")" = "someone's notes" ]
+    [ "$(workspace_names)" = "default
+shop-a" ]
   done
 }
 
@@ -621,6 +730,18 @@ $HOME/jj-workspaces/shop-b" ]
   [[ $(in_sandbox git worktree list) != *prunable* ]] || false
 }
 
+@test "rm and rm --discard leave no git worktree entry behind when the main checkout's workspace was renamed" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  in_sandbox jj workspace rename main
+  for name in a b c; do jjw-cmd create $name; done
+  rm -rf "$HOME/jj-workspaces/shop-c"
+  jjw-cmd rm shop-a
+  jjw-cmd rm --discard shop-b shop-c
+  [ "$(workspace_names)" = main ]
+  [ "$(git_worktrees)" = "$HOME/dev/shop" ]
+}
+
 @test "rm --discard takes a workspace whose folder is already gone, by name or by path, and leaves no git worktree entry" {
   colocated_repo shop
   cd "$HOME/dev/shop"
@@ -633,6 +754,26 @@ $HOME/jj-workspaces/shop-b" ]
     [ "$(workspace_names)" = default ]
     [ "$(git_worktrees)" = "$HOME/dev/shop" ]
   done
+}
+
+@test "rm --discard whose delete fails leaves the workspace listed, and a retry removes it" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  # Nothing in a read-only folder can be deleted. This one's name comes after .jj in the order
+  # the folder lists its entries, as vendor does.
+  put_file "$HOME/jj-workspaces/shop-a/vendor/pkg/file.go" "package pkg"
+  chmod 555 "$HOME/jj-workspaces/shop-a/vendor/pkg"
+  run --separate-stderr jjw-cmd rm --discard shop-a
+  chmod -R u+w "$HOME/jj-workspaces/shop-a"
+  [ "$status" -eq 1 ]
+  [ "$(workspace_names)" = "default
+shop-a" ]
+  run --separate-stderr jjw-cmd rm --discard shop-a
+  [ "$status" -eq 0 ]
+  [ "$(workspace_names)" = default ]
+  [ ! -e "$HOME/jj-workspaces/shop-a" ]
+  [ "$(git_worktrees)" = "$HOME/dev/shop" ]
 }
 
 @test "rm takes several workspaces in one call, by name and by path mixed, and leaves the others" {
@@ -845,7 +986,7 @@ $HOME/jj-workspaces/shop-b" ]
   colocated_repo shop
   cd "$HOME/dev/shop"
   jjw-cmd create a
-  run --separate-stderr pick "expect Workspaces; send d; expect {can't remove the default workspace}; expect Workspaces; send q"
+  run --separate-stderr pick "expect Workspaces; send d; expect {can't remove default: it is the main checkout, which holds the repo}; expect Workspaces; send q"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   [ "$(grep -c Delete "$HOME/screen")" -eq 0 ]

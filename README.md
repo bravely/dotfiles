@@ -259,7 +259,7 @@ Each `-r` becomes a parent of the new working copy, as in `jj workspace add -r`.
 with no jj repo is colocated first. The repo's ignored files that its `.worktreeinclude`
 lists are copied in, and `.claude/settings.local.json`, `.claude/notes` and
 `CLAUDE.local.md` are linked to the originals when they exist and are ignored. Run from inside
-another workspace, it names and links relative to the repo's default workspace. `jjw-cmd`
+another workspace, it names and links relative to the repo's main checkout. `jjw-cmd`
 alone prints the path instead of changing directory.
 
 `jjw ls` prints a row for each of the repo's workspaces, from the default workspace or any
@@ -272,13 +272,17 @@ unchanged.
 form matters for a workspace whose name isn't its folder's, such as one made with
 `jj workspace add --name`. It runs `jj workspace remove`, which records each working copy in
 a commit, forgets the workspace and deletes its folder, so only the files git ignores are
-lost. With `--discard` it runs `jj workspace forget` and deletes the folder instead, so edits
-that no jj command has recorded yet are lost; anything one has recorded stays in the repo.
+lost. With `--discard` it deletes the folder and then runs `jj workspace forget` instead, so
+edits that no jj command has recorded yet are lost; anything one has recorded stays in the repo.
+A delete that fails leaves the workspace listed, so the same command can finish it later.
 Both forms then run `git worktree prune`, so git lists no worktree for the workspace. A
 workspace whose folder is already gone has nothing to record, so only `--discard` takes it.
-The default workspace and the one you run it in are refused, and so is the whole call when
-any argument isn't a workspace. Nothing is removed in those cases. `jjw` passes `rm` through
-to `jjw-cmd` unchanged.
+The main checkout is refused under any name. It's the workspace whose `.jj/repo` is the repo
+itself, where every other workspace's `.jj/repo` is a file naming it. The workspace you run it
+in is refused too, and so is one whose folder is still there but isn't a workspace of this
+repo, such as another repo's workspace made at the same path after the folder was deleted. The
+whole call is refused when any argument is one of these or isn't a workspace. Nothing is
+removed in those cases. `jjw` passes `rm` through to `jjw-cmd` unchanged.
 
 `jjw` alone, or `jjw cd`, shows the `ls` rows as a list, starting on the workspace you're in.
 j, k, the arrow keys and Page Up and Down move. Enter `cd`s into the highlighted workspace,
@@ -286,9 +290,9 @@ and `n` asks for a name (empty for the next number), makes a workspace as `creat
 `cd`s into it. `o` opens the highlighted workspace in a new tab of the Rex terminal you're in,
 right after this one. It runs `rex`, which Rex puts on the `PATH` of the terminals it opens,
 and says so when it isn't there. `l` shows `jj log` from the highlighted workspace. `d` removes
-it as `rm` does, after asking, and refuses the default workspace and the one you're in without
-asking. q, Esc and Ctrl+C quit without changing directory. With no terminal on stdin, `jjw-cmd`
-fails with its usage instead of waiting for keys. The list is drawn with Inquirer, an npm package
+it as `rm` does, after asking, and refuses what `rm` refuses without asking. q, Esc and Ctrl+C
+quit without changing directory. With no terminal on stdin, `jjw-cmd` fails with its usage
+instead of waiting for keys. The list is drawn with Inquirer, an npm package
 that Deno fetches the first time the list opens, so `create`, `ls` and `rm` need no network and no
 cached packages.
 
