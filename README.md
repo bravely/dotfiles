@@ -162,12 +162,26 @@ claude plugin marketplace add cursor/plugins
 claude plugin install pstack@cursor-plugins
 ```
 
-`chezmoi apply` also keeps jake-mode current: at most once an hour it runs
-`git pull --ff-only` in `~/dev/jake-mode`, then relinks its skills and rules, pruning links
-to any that were removed. If that checkout has diverged from `origin`, is on a branch with
-no upstream, or has uncommitted edits to files the pull would change, the pull fails and
-so does the whole apply. Sort out jake-mode's main checkout and apply again. To pull now
-instead of waiting out the hour: `chezmoi apply --refresh-externals`.
+`chezmoi apply` also keeps jake-mode current: at most once an hour it updates
+`~/dev/jake-mode`, then relinks its skills and rules, pruning links to any that were
+removed. A plain git checkout gets `git pull --ff-only`. If it has diverged from `origin`,
+is on a branch with no upstream, or has uncommitted edits to files the pull would change,
+the pull fails and so does the whole apply. Sort out jake-mode's main checkout and apply
+again.
+
+A checkout jj has taken over (`jjw` and the worktree hooks colocate repos, and git then
+sits on a detached HEAD, where `git pull` fails) gets `jj git fetch` instead. It moves
+onto `main@origin` only while its working copy is empty and has no description. Otherwise
+it stays where it is, the apply prints one line saying jake-mode wasn't moved, and the
+apply goes on.
+
+To update now instead of waiting out the hour, run the update script by hand. Don't use
+`chezmoi apply --refresh-externals`, which still runs `git pull` and fails on a jj
+checkout.
+
+```sh
+chezmoi execute-template <"$(chezmoi source-path)/run_onchange_after_jake-mode-update.sh.tmpl" | sh
+```
 
 ## Scripts
 

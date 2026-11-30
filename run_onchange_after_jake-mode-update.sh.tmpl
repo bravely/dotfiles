@@ -1,0 +1,32 @@
+#!/bin/sh
+#
+# Keep ~/dev/jake-mode current. .chezmoiexternal.toml only clones it, because
+# chezmoi's own pull cannot update a checkout jj has taken over (jj keeps git on a
+# detached HEAD). This runs after the externals and before
+# run_after_link-jake-mode.sh.tmpl, since chezmoi runs scripts in the order of their
+# names, so the link sees what this fetched.
+#
+# A plain git checkout is fast-forwarded, and a diverged one fails, which fails the
+# apply. A colocated jj checkout is fetched, then moved onto main@origin only while
+# its working copy is empty and has no description. Otherwise it stays where it is,
+# with a line saying so, and the apply goes on.
+#
+# chezmoi runs this again only when its text changes, and the next line changes once
+# an hour. That is the rate limit the external's refreshPeriod used to be.
+# Hour: {{ now | date "2006-01-02T15" }}
+# To update now instead, run it by hand (README):
+#   chezmoi execute-template <"$(chezmoi source-path)/run_onchange_after_jake-mode-update.sh.tmpl" | sh
+
+set -eu
+
+cd "{{ .chezmoi.destDir }}/dev/jake-mode"
+if [ -d .jj ]; then
+  jj git fetch
+  if [ -n "$(jj log --no-graph -r '@ & empty() & description(exact:"")' -T change_id)" ]; then
+    jj new main@origin
+  else
+    echo "jake-mode: not moved to main@origin, because its working copy has changes or a description" >&2
+  fi
+else
+  git pull --ff-only
+fi

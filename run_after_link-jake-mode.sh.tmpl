@@ -1,8 +1,9 @@
 #!/bin/sh
 #
 # Wire jake-mode's skills and rules into Claude Code on every apply. Runs
-# after externals, so .chezmoiexternal.toml has already cloned or pulled it.
-# --prune drops links to skills a pull renamed or removed.
+# after externals and after run_onchange_after_jake-mode-update.sh.tmpl (scripts
+# run in the order of their names), so jake-mode has been cloned and updated.
+# --prune drops links to skills an update renamed or removed.
 
 set -eu
 

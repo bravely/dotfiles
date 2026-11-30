@@ -1,6 +1,12 @@
-# jake-mode holds my Promoted skills and global rules. chezmoi keeps the
-# checkout current; run_after_link-jake-mode.sh.tmpl wires it into Claude Code.
-# A diverged checkout fails the pull, and with it the whole apply.
+# jake-mode holds my Promoted skills and global rules. chezmoi only clones it, on the
+# first apply. With no refreshPeriod it never pulls again, because its pull cannot
+# update a checkout jj has taken over: jj keeps git on a detached HEAD, where
+# `git pull` fails, and a failed pull fails the whole apply.
+# run_onchange_after_jake-mode-update.sh.tmpl keeps the checkout current, and
+# run_after_link-jake-mode.sh.tmpl then wires it into Claude Code.
+# pull.args matters only to `chezmoi apply --refresh-externals`, which still pulls.
+# It keeps that pull to a fast-forward, and it fails on a colocated checkout, so
+# the update script is the way to update now (README).
 #
 # clone.args pins this repo's fetches to HTTPS. dot_gitconfig.tmpl rewrites
 # https://github.com/ to SSH, and on a new machine .gitconfig lands before this
@@ -10,6 +16,5 @@
 ["dev/jake-mode"]
     type = "git-repo"
     url = "https://github.com/bravely/jake-mode.git"
-    refreshPeriod = "1h"
     pull.args = ["--ff-only"]
     clone.args = ["--config", "url.https://github.com/bravely/jake-mode.insteadOf=https://github.com/bravely/jake-mode"]
