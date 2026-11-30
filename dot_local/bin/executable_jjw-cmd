@@ -87,6 +87,11 @@ function parseCreateArgs(args: string[]): CreateOptions {
   return options
 }
 
+/** Refuses any argument, for a subcommand that takes none. */
+function rejectArguments(args: string[]): void {
+  if (args.length > 0) throw new UsageError(`unexpected argument: ${args[0]}`)
+}
+
 /** The files under `root` that git lists for the given `git ls-files` options, as relative paths. */
 async function gitFiles(root: string, ...options: string[]): Promise<string[]> {
   const { success, stdout, stderr } = await run("git", ["ls-files", "-z", ...options], root)
@@ -169,6 +174,53 @@ async function createWorkspace({ name, revisions }: CreateOptions): Promise<stri
   return path
 }
 
+interface Workspace {
+  name: string
+  /** Whether it's the workspace jj resolved from the current directory. */
+  current: boolean
+  /** The short change id of its working copy, or of the working copy's parent when that is empty and undescribed. */
+  changeId: string
+  /** The first line of that commit's description. */
+  description: string
+}
+
+/** The template for the change id and description first line of `commit`, as two JSON values. */
+function commitFields(commit: string): string {
+  return `json(${commit}.change_id().short(8)) ++ "," ++ json(${commit}.description().first_line())`
+}
+
+/**
+ * The repo's workspaces, read from `jj workspace list` through a template that prints one JSON array each.
+ * A working copy that is empty and has no description is a fresh start, so its row shows its parent, the first one
+ * for a merge.
+ */
+async function listWorkspaces(): Promise<Workspace[]> {
+  const template = `"[" ++ json(name) ++ "," ++ json(self.current_workspace()) ++ "," ++ if(
+    target.empty() && !target.description(),
+    ${commitFields("target.parents().first()")},
+    ${commitFields("target")},
+  ) ++ "]\\n"`
+  const { success, stdout, stderr } = await run("jj", ["workspace", "list", "--color", "never", "-T", template])
+  if (!success) throw new Error(stderr.trim())
+  return stdout.split("\n").filter((line) => line).map((line) => {
+    const [name, current, changeId, description]: [string, boolean, string, string] = JSON.parse(line)
+    return { name, current, changeId, description }
+  })
+}
+
+/** One line per workspace: a star on the current one, then its name, its change id and its description. */
+function formatRows(workspaces: Workspace[]): string[] {
+  const nameWidth = Math.max(...workspaces.map(({ name }) => name.length))
+  return workspaces.map(({ name, current, changeId, description }) =>
+    `${current ? "⭐" : "  "} ${name.padEnd(nameWidth)}  ${changeId}  ${description || "(no description set)"}`
+  )
+}
+
+/** Prints one row per workspace of the repo around the current directory. */
+async function printWorkspaces(): Promise<void> {
+  console.log(formatRows(await listWorkspaces()).join("\n"))
+}
+
 /**
  * Hands the shell wrapper a directory to cd into. It reads the path from the descriptor
  * in JJW_CD_FD, so that stdout can stay on the terminal; without one, the path is printed.
@@ -182,14 +234,22 @@ function printPath(path: string): void {
 }
 
 const usage = `Usage: jjw-cmd create [name] [-r <revset>]...
+       jjw-cmd ls
 
   create, c   Make a jj workspace at ~/jj-workspaces/<repo>-<name>, or <repo>-<n> for the
-              lowest free number n, with its parents set by each -r.`
+              lowest free number n, with its parents set by each -r.
+  ls          List the repo's workspaces, one row each: a star on the current one, its name,
+              the change id of its working copy and the first line of that change's
+              description. A working copy that is empty and has no description shows its
+              parent instead.`
 
 try {
   const [subcommand, ...args] = Deno.args
   if (subcommand === "create" || subcommand === "c") printPath(await createWorkspace(parseCreateArgs(args)))
-  else throw new UsageError(subcommand ? `unknown subcommand: ${subcommand}` : "missing subcommand")
+  else if (subcommand === "ls") {
+    rejectArguments(args)
+    await printWorkspaces()
+  } else throw new UsageError(subcommand ? `unknown subcommand: ${subcommand}` : "missing subcommand")
 } catch (error) {
   const message = `jjw-cmd: ${(error as Error).message}`
   if (error instanceof UsageError) {

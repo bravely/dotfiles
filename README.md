@@ -241,14 +241,15 @@ Each start registers a new environment rather than reusing the last one, so ever
 restart, including the updater's, leaves a grayed-out entry for that repo in the
 Claude app. The live one is the one that isn't grayed out.
 
-`~/.local/bin/jjw-cmd` is a Deno script that makes jj workspaces under `~/jj-workspaces`,
-and `jjw` is the zsh function (`~/.oh-my-zsh/custom/jjw.zsh`) that runs it and then
-`cd`s into the new workspace, which a script can't do for the shell that started it. The
+`~/.local/bin/jjw-cmd` is a Deno script that makes and lists jj workspaces under
+`~/jj-workspaces`, and `jjw` is the zsh function (`~/.oh-my-zsh/custom/jjw.zsh`) that runs
+it and then `cd`s into a new workspace, which a script can't do for the shell that started it. The
 `deno` it runs on comes from mise. It's adapted from David Crespo's
 [`jjw`](https://github.com/david-crespo/dotfiles/blob/main/bin/jjw.ts).
 
 ```sh
 jjw create [NAME] [-r REVSET]...   # alias: jjw c
+jjw ls
 ```
 
 The workspace is `~/jj-workspaces/<repo>-NAME`, or `<repo>-N` for the lowest free number N.
@@ -258,6 +259,12 @@ lists are copied in, and `.claude/settings.local.json`, `.claude/notes` and
 `CLAUDE.local.md` are linked to the originals when they exist and are ignored. Run from inside
 another workspace, it names and links relative to the repo's default workspace. `jjw-cmd`
 alone prints the path instead of changing directory.
+
+`jjw ls` prints a row for each of the repo's workspaces, from the default workspace or any
+other: a star on the one you're in, its name, the change id of its working copy and the first
+line of that change's description. A working copy that is empty and has no description shows
+its parent instead, since that's where the work is. `jjw` passes `ls` through to `jjw-cmd`
+unchanged.
 
 ## SoundSource
 
@@ -324,9 +331,8 @@ doesn't list survive. The presets file is the exception: it is replaced whole. I
 SoundSource is running, the script quits it first (macOS may ask whether the terminal can
 control SoundSource), because a running SoundSource would write its own settings back
 over the merge, and starts it again afterwards, even when the apply fails after asking
-it to quit. On a new Mac the settings arrive with the
-second apply (step 8); if you haven't opened SoundSource by then, it first launches with
-them in place.
+it to quit. On a new Mac the settings arrive with the second apply (step 8); if you haven't
+opened SoundSource by then, it first launches with them in place.
 
 ## Tests
 
