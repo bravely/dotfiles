@@ -227,7 +227,7 @@ Each start registers a new environment rather than reusing the last one, so ever
 restart, including the updater's, leaves a grayed-out entry for that repo in the
 Claude app. The live one is the one that isn't grayed out.
 
-`~/.local/bin/jjw-cmd` is a Deno script that makes and lists jj workspaces under
+`~/.local/bin/jjw-cmd` is a Deno script that makes, lists and removes jj workspaces under
 `~/jj-workspaces`, and `jjw` is the zsh function (`~/.oh-my-zsh/custom/jjw.zsh`) that runs
 it and then `cd`s into a new workspace, which a script can't do for the shell that started it. The
 `deno` it runs on comes from mise. It's adapted from David Crespo's
@@ -236,6 +236,7 @@ it and then `cd`s into a new workspace, which a script can't do for the shell th
 ```sh
 jjw create [NAME] [-r REVSET]...   # alias: jjw c
 jjw ls
+jjw rm [--discard] NAME-OR-PATH...
 ```
 
 The workspace is `~/jj-workspaces/<repo>-NAME`, or `<repo>-N` for the lowest free number N.
@@ -251,6 +252,18 @@ other: a star on the one you're in, its name, the change id of its working copy 
 line of that change's description. A working copy that is empty and has no description shows
 its parent instead, since that's where the work is. `jjw` passes `ls` through to `jjw-cmd`
 unchanged.
+
+`jjw rm` takes any number of workspaces, each by name or by the path of its folder. The path
+form matters for a workspace whose name isn't its folder's, such as one made with
+`jj workspace add --name`. It runs `jj workspace remove`, which records each working copy in
+a commit, forgets the workspace and deletes its folder, so only the files git ignores are
+lost. With `--discard` it runs `jj workspace forget` and deletes the folder instead, so edits
+that no jj command has recorded yet are lost; anything one has recorded stays in the repo.
+Both forms then run `git worktree prune`, so git lists no worktree for the workspace. A
+workspace whose folder is already gone has nothing to record, so only `--discard` takes it.
+The default workspace and the one you run it in are refused, and so is the whole call when
+any argument isn't a workspace. Nothing is removed in those cases. `jjw` passes `rm` through
+to `jjw-cmd` unchanged.
 
 ## Tests
 
