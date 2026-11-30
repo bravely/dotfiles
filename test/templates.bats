@@ -100,6 +100,37 @@ entries() { grep -hE '^[a-z]+ "' "$@" | sort -u; }
   done
 }
 
+@test "jj config: jj restack moves a stack onto trunk and drops the change trunk already has from a squash merge" {
+  chezmoi_config
+  mkdir -p "$HOME/.config/jj"
+  render dot_config/jj/config.toml.tmpl >"$HOME/.config/jj/config.toml"
+  mkdir "$HOME/repo" && cd "$HOME/repo"
+  in_sandbox jj git init --quiet
+  in_sandbox jj config set --repo 'revset-aliases."trunk()"' main
+  echo base >base
+  in_sandbox jj commit --quiet -m base
+  in_sandbox jj bookmark create --quiet main -r @-
+  for change in a b c; do
+    echo "$change" >"$change"
+    in_sandbox jj commit --quiet -m "$change"
+  done
+  # GitHub's squash merge of a: a new commit on main with a's changes and none of its ancestry.
+  in_sandbox jj new --quiet main
+  echo a >a
+  in_sandbox jj commit --quiet -m "a, squashed"
+  in_sandbox jj bookmark set --quiet main -r @-
+  in_sandbox jj edit --quiet 'description(exact:"c\n")'
+
+  run in_sandbox jj restack
+  [ "$status" -eq 0 ]
+  run in_sandbox jj log --no-graph -r 'main::' -T 'description.first_line() ++ "\n"'
+  [ "$output" = "c
+b
+a, squashed" ]
+  run in_sandbox jj log --no-graph -r 'description(exact:"a\n")' -T 'description'
+  [ -z "$output" ]
+}
+
 @test "zshrc: renders to valid zsh, for both answers" {
   for machine in work personal; do
     chezmoi_config machineType=$machine

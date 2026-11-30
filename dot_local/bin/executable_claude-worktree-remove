@@ -1,0 +1,39 @@
+#!/usr/bin/env zsh
+#
+# claude-worktree-remove -- Claude Code's WorktreeRemove hook. It takes down the jj
+# workspace that claude-worktree-create made for a session, with its folder, through
+# jjw-cmd.
+#
+# Claude Code writes JSON with the worktree's `worktree_path` and the main checkout's
+# `cwd` to stdin. Where the user had unsaved edits in the worktree, the app has already
+# asked before it calls this, so they are discarded, not recorded.
+
+emulate -R zsh
+setopt errexit nounset pipefail
+
+# A hook may start without mise's shims or Homebrew on PATH, and jjw-cmd needs deno, jj
+# and git. Mise and ~/.local/bin go first, so they win; Homebrew only fills in what is missing.
+typeset -U path
+path=("$HOME/.local/share/mise/shims" "$HOME/.local/bin" $path /opt/homebrew/bin /usr/local/bin)
+
+typeset -r PROGRAM=${0:t}
+
+input=$(cat)
+# field NAME: what the hook input holds under NAME, which has to be a non-empty string.
+field() { jq -er --arg field $1 '.[$field] | strings | select(. != "")' <<<$input }
+{ worktree_path=$(field worktree_path) && cwd=$(field cwd) } || {
+  print -u2 -r -- "$PROGRAM: the hook input has no worktree_path or cwd"
+  exit 1
+}
+
+# Claude Code's cwd follows it into a worktree, and jjw-cmd refuses the workspace it runs in,
+# so go to the repo's default workspace, wherever cwd is. A git-only repo has none; stay put.
+cd -- "$cwd" || exit 1
+cd -- "$(jj workspace root --name default 2>/dev/null || print -r -- "$PWD")" || exit 1
+
+# A worktree made before this hook was installed is a plain git worktree, without .jj.
+# For it, do what Claude Code does when no hook is installed.
+if [[ -e $worktree_path && ! -d $worktree_path/.jj ]]; then
+  exec git worktree remove --force -- "$worktree_path"
+fi
+exec jjw-cmd rm --discard "$worktree_path"
