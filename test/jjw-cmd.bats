@@ -981,11 +981,11 @@ do session.select session_id=session-1 window_id=window-new" ]
   run in_sandbox chezmoi execute-template \
     '{{ $c := include (joinPath .chezmoi.homeDir ".config/mise/config.toml") | fromToml }}{{ range $tool, $version := $c.tools }}{{ $tool }} = {{ $version }}{{ "\n" }}{{ end }}'
   [ "$status" -eq 0 ]
-  [ "$output" = "deno = latest
-elixir = latest
-erlang = latest
-go = latest
+  [ "$output" = "deno = 2.9.8
+elixir = 1.20.5-otp-29
+erlang = 29.1.3
+go = 1.27.4
 node = 26.5.1
-postgres = latest
-rust = latest" ]
+postgres = 19.0
+rust = 1.100.1" ]
 }

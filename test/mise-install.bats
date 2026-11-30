@@ -38,14 +38,12 @@ run_script() {
   config_hash=$(in_sandbox shasum -a 256 "$REPO_ROOT/dot_config/mise/config.toml" | cut -d' ' -f1)
   run render run_onchange_after_mise-install.sh.tmpl
   [ "$status" -eq 0 ]
-  [[ $output == *"$config_hash"* ]]
+  [[ $output == *"$config_hash"* ]] || false
 }
 
 @test "the mise config pins every tool to an exact version, so a new release installs nothing" {
   run in_sandbox sed -n 's/^[a-z][a-z0-9-]* *= *//p' "$REPO_ROOT/dot_config/mise/config.toml"
   [ "$status" -eq 0 ]
   [ -n "$output" ]
-  while IFS= read -r version; do
-    [[ $version =~ ^\"[0-9]+\.[0-9]+ ]] || { echo "not pinned: $version" >&2; return 1; }
-  done <<<"$output"
+  [ -z "$(grep -vE '^"[0-9]+\.[0-9]+' <<<"$output")" ]
 }
