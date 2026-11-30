@@ -190,6 +190,29 @@ api repos/a/b --jq .a\\ \\|\\ .b" ]
   [ "$output" = readme ]
 }
 
+@test "chezmoi reads a repo that links into the real HOME, whose targets can be stat'ed and not read" {
+  # A jj workspace links its .claude/settings.local.json to the main checkout's, and
+  # chezmoi stats every entry of its source through links, ignored ones included.
+  fake_real_home=$(cd "$BATS_SUITE_TMPDIR" && pwd -P)/linked-real-home
+  main=$fake_real_home/dev/repo workspace=$fake_real_home/workspaces/repo
+  mkdir -p "$main/.claude" "$workspace/.claude"
+  echo '{"secret": true}' >"$main/.claude/settings.local.json"
+  echo '{}' >"$main/.claude/settings.json"
+  ln -s "$main/.claude/settings.local.json" "$workspace/.claude/settings.local.json"
+  echo 'greeting = "hello"' >"$workspace/.chezmoidata.toml"
+  suite_write_profile "$SANDBOX/linked.sb" "$workspace" "$fake_real_home"
+  confined() { SUITE_PROFILE=$SANDBOX/linked.sb SUITE_REAL_HOME=$fake_real_home REPO_ROOT=$workspace in_sandbox "$@"; }
+  chezmoi_source "$workspace"
+  run confined chezmoi execute-template '{{ .greeting }}'
+  [ "$status" -eq 0 ]
+  [ "$output" = hello ]
+  run confined cat "$workspace/.claude/settings.local.json"
+  [ "$status" -ne 0 ]
+  [[ $output == *"Operation not permitted"* ]] || false
+  run confined /usr/bin/stat "$main/.claude/settings.json"
+  [ "$status" -ne 0 ]
+}
+
 @test "the kernel refuses to run the real launchctl, even by absolute path" {
   run in_sandbox /bin/launchctl version
   [ "$status" -ne 0 ]

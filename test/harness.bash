@@ -27,10 +27,10 @@
 #      so a test file that forgets all of this still cannot reach the real one.
 #   4. The kernel enforces it: every in_sandbox command runs under a macOS seatbelt
 #      profile (suite_write_profile below) that denies any write outside the test's
-#      tmpdir, any read or write in the real HOME except the repo under test, running
-#      the real launchctl, defaults, osascript and open, and the network. A script that
-#      reaches for an absolute path, or builds one, is refused by the OS, not by a
-#      convention.
+#      tmpdir, any read or write in the real HOME except the repo under test (and a
+#      stat of each file the repo links to there), running the real launchctl,
+#      defaults, osascript and open, and the network. A script that reaches for an
+#      absolute path, or builds one, is refused by the OS, not by a convention.
 
 REPO_ROOT=$(cd "$BATS_TEST_DIRNAME/.." && pwd -P)
 
@@ -227,7 +227,7 @@ suite_build() {
   # The fence first, and proven before anything relies on it: the profile must apply on
   # this machine and must actually deny the real HOME. A fence that fails open fails
   # the run. The rest of the build runs behind it too.
-  suite_write_profile "$suite/sandbox.sb"
+  suite_write_profile "$suite/sandbox.sb" "$REPO_ROOT" "$SUITE_REAL_HOME"
   export SUITE_PROFILE=$suite/sandbox.sb
   local fence=(/usr/bin/sandbox-exec -D ROOT=/nonexistent -D REAL_HOME="$SUITE_REAL_HOME" -D REPO="$REPO_ROOT" -f "$SUITE_PROFILE")
   "${fence[@]}" /usr/bin/true ||
@@ -276,8 +276,8 @@ GITCONFIG
   export SUITE_HOME=$golden SUITE_GITCONFIG=$suite/gitconfig
 }
 
-# suite_write_profile FILE: the seatbelt profile every in_sandbox command runs under.
-# Parameters, set per command: ROOT (the test's sandbox), REAL_HOME, REPO.
+# suite_write_profile FILE REPO REAL_HOME: the seatbelt profile every in_sandbox command
+# runs under. Parameters, set per command: ROOT (the test's sandbox), REAL_HOME, REPO.
 suite_write_profile() {
   cat >"$1" <<'PROFILE'
 (version 1)
@@ -310,4 +310,10 @@ suite_write_profile() {
 ;; Nothing here needs the network, so nothing has it.
 (deny network*)
 PROFILE
+  # A checkout can link into the rest of the real home (a jj workspace's
+  # .claude/settings.local.json points at the main checkout's), and chezmoi stats every
+  # entry of its source through links. Each target REPO links to may be stat'ed, not read.
+  find "$2" -type l -exec realpath {} + 2>/dev/null | while IFS= read -r target; do
+    case $target in "$3"/*) printf '(allow file-read-metadata (literal "%s"))\n' "$target" ;; esac
+  done >>"$1"
 }
