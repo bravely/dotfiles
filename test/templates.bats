@@ -131,6 +131,38 @@ a, squashed" ]
   [ -z "$output" ]
 }
 
+@test "jj config: after a squash merge of a PR of several commits, abandoning them first lets jj restack move the rest cleanly" {
+  chezmoi_config
+  mkdir -p "$HOME/.config/jj"
+  render dot_config/jj/config.toml.tmpl >"$HOME/.config/jj/config.toml"
+  mkdir "$HOME/repo" && cd "$HOME/repo"
+  in_sandbox jj git init --quiet
+  in_sandbox jj config set --repo 'revset-aliases."trunk()"' main
+  echo base >base
+  in_sandbox jj commit --quiet -m base
+  in_sandbox jj bookmark create --quiet main -r @-
+  # The PR: a1 writes f, a2 revises it. c is the next PR, stacked on top.
+  echo one >f
+  in_sandbox jj commit --quiet -m a1
+  echo two >f
+  in_sandbox jj commit --quiet -m a2
+  echo c >c
+  in_sandbox jj commit --quiet -m c
+  # GitHub's squash merge of the PR: one new commit on main with both revs' changes.
+  in_sandbox jj new --quiet main
+  echo two >f
+  in_sandbox jj commit --quiet -m "a, squashed"
+  in_sandbox jj bookmark set --quiet main -r @-
+  in_sandbox jj edit --quiet 'description(exact:"c\n")'
+
+  in_sandbox jj abandon --quiet 'description(exact:"a1\n") | description(exact:"a2\n")'
+  run in_sandbox jj restack
+  [ "$status" -eq 0 ]
+  run in_sandbox jj log --no-graph -r 'main::' -T 'description.first_line() ++ " conflict=" ++ conflict ++ "\n"'
+  [ "$output" = "c conflict=false
+a, squashed conflict=false" ]
+}
+
 @test "zshrc: renders to valid zsh, for both answers" {
   for machine in work personal; do
     chezmoi_config machineType=$machine
