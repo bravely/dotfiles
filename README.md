@@ -398,8 +398,8 @@ bats test/
 ```
 
 The suite takes about a minute on a Mac. It needs `bats-core`, `chezmoi`, `jq`, `jj`,
-`deno` and `age` (bats, chezmoi, jj and age are in the Brewfile) and nothing else. `deno`
-has to be one outside your home folder, such as Homebrew's, because the tests' sandbox
+`deno` and `age` (all in the Brewfile) and nothing else. `deno`
+has to be one outside your home folder, such as the Brewfile's, because the tests' sandbox
 closes the home folder and so can't run the copy mise installs there. The network is used
 once, before any test runs, for `deno cache` to fetch the modules `jjw-cmd` imports into
 the throwaway home that every test starts from; no test has it. No secrets, no
