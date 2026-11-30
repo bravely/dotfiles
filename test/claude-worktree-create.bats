@@ -16,7 +16,8 @@ setup() {
   in_sandbox jj config set --user user.email test@dotfiles.test
 }
 
-claude-worktree-create() { in_sandbox "$SUITE_HOME/.local/bin/claude-worktree-create" "$@"; }
+# The hook takes no arguments, only the JSON on stdin.
+claude-worktree-create() { in_sandbox "$SUITE_HOME/.local/bin/claude-worktree-create"; }
 
 # create_input NAME CWD: what Claude Code writes to the hook's stdin.
 create_input() {
@@ -53,6 +54,63 @@ last_line() {
 # The commit ids of the parents of the working copy of the workspace in the directory $1, sorted.
 parent_commits() {
   (cd "$1" && in_sandbox jj log --no-graph -r '@-' -T 'commit_id ++ "\n"' | sort)
+}
+
+# The names of the workspaces of the jj repository in the directory $1, sorted.
+workspace_names() {
+  (cd "$1" && in_sandbox jj workspace list -T 'name ++ "\n"' | sort)
+}
+
+# The folders that git lists as worktrees of the repository in the directory $1, sorted.
+git_worktrees() {
+  in_sandbox git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' | sort
+}
+
+# deno_shim REFUSED_UNDER: a deno in mise's shims folder that fails, as mise does in a folder
+# whose mise.toml it doesn't trust, when it runs anywhere under REFUSED_UNDER (everywhere for
+# "", as when mise has no deno), and elsewhere runs the real deno.
+deno_shim() {
+  mkdir -p "$HOME/.local/share/mise/shims"
+  cat >"$HOME/.local/share/mise/shims/deno" <<SHIM
+#!/bin/sh
+case "\$(pwd -P)/" in
+  "$1"/*) echo "mise ERROR Config files in \$(pwd -P) are not trusted." >&2; exit 1 ;;
+esac
+exec "$SUITE_TOOLS/deno" "\$@"
+SHIM
+  chmod +x "$HOME/.local/share/mise/shims/deno"
+}
+
+# start_sessions_at_once REPO N: N hooks at the same moment, for sessions agent-1 to agent-N in
+# ~/dev/REPO, as Claude Code starts them for subagents run in parallel. Fails, showing what each
+# failed one said, unless every hook exited 0 and printed its own session's path, and the repo
+# then has exactly those workspaces, each a git worktree whose git works.
+start_sessions_at_once() {
+  local repo=$1 count=$2 i expected_names=default expected_worktrees=$HOME/dev/$1
+  for i in $(seq 1 "$count"); do
+    {
+      if claude-worktree-create <<<"$(create_input "agent-$i" "$HOME/dev/$repo")" \
+        >"$SANDBOX/agent-$i.out" 2>"$SANDBOX/agent-$i.err"; then
+        echo 0 >"$SANDBOX/agent-$i.status"
+      else
+        echo $? >"$SANDBOX/agent-$i.status"
+      fi
+    } &
+  done
+  wait
+  for i in $(seq 1 "$count"); do
+    if [ "$(cat "$SANDBOX/agent-$i.status")" != 0 ] ||
+      [ "$(cat "$SANDBOX/agent-$i.out")" != "$HOME/jj-workspaces/$repo-agent-$i" ]; then
+      echo "agent-$i exited $(cat "$SANDBOX/agent-$i.status"), printed '$(cat "$SANDBOX/agent-$i.out")':" >&2
+      cat "$SANDBOX/agent-$i.err" >&2
+      return 1
+    fi
+    in_sandbox git -C "$HOME/jj-workspaces/$repo-agent-$i" rev-parse --git-dir >/dev/null || return 1
+    expected_names+=$'\n'"$repo-agent-$i"
+    expected_worktrees+=$'\n'"$HOME/jj-workspaces/$repo-agent-$i"
+  done
+  [ "$(workspace_names "$HOME/dev/$repo")" = "$(sort <<<"$expected_names")" ] || return 1
+  [ "$(git_worktrees "$HOME/dev/$repo")" = "$(sort <<<"$expected_worktrees")" ] || return 1
 }
 
 @test "makes a jj workspace on trunk() and prints its path as the last line" {
@@ -102,6 +160,92 @@ parent_commits() {
   [ "$(parent_commits "$HOME/jj-workspaces/shop-readme-notes-d018f2")" = "$HEAD_COMMIT" ]
 }
 
+@test "the same name again prints the workspace the first start made, edits and all, so Claude Code resumes it there" {
+  git_repo_with_trunk shop
+  run --separate-stderr claude-worktree-create <<<"$(create_input fix-bug "$HOME/dev/shop")"
+  [ "$status" -eq 0 ]
+  echo unsaved >"$HOME/jj-workspaces/shop-fix-bug/draft.txt"
+  run --separate-stderr claude-worktree-create <<<"$(create_input fix-bug "$HOME/dev/shop")"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-fix-bug" ]
+  [ "$(cat "$HOME/jj-workspaces/shop-fix-bug/draft.txt")" = unsaved ]
+  [ "$(workspace_names "$HOME/dev/shop")" = "default
+shop-fix-bug" ]
+}
+
+@test "a name whose path another repo's workspace or a stray folder holds starts in the first free -2, -3" {
+  # Two repos whose folders share a name get workspaces at the same paths.
+  mkdir -p "$HOME/dev/work" "$HOME/dev/oss"
+  git_repo_with_trunk work/api
+  git_repo_with_trunk oss/api
+  mkdir -p "$HOME/jj-workspaces/api-review-2"
+  run --separate-stderr claude-worktree-create <<<"$(create_input review "$HOME/dev/work/api")"
+  [ "$output" = "$HOME/jj-workspaces/api-review" ]
+  run --separate-stderr claude-worktree-create <<<"$(create_input review "$HOME/dev/oss/api")"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/api-review-3" ]
+  [ "$(workspace_names "$HOME/dev/oss/api")" = "api-review-3
+default" ]
+  [ -z "$(ls -A "$HOME/jj-workspaces/api-review-2")" ]
+}
+
+@test "a name with / between segments, as Claude Code allows, gets a workspace with + in place of each /" {
+  git_repo_with_trunk shop
+  long=$(printf 'seg%02d/' $(seq 1 10))tail
+  [ "${#long}" -eq 64 ]
+  for name in feat/login fix/v2.1_retry-x/part "$long"; do
+    run --separate-stderr claude-worktree-create <<<"$(create_input "$name" "$HOME/dev/shop")"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HOME/jj-workspaces/shop-${name//\//+}" ]
+    [ -d "$HOME/jj-workspaces/shop-${name//\//+}/.jj" ]
+  done
+  [ "$(workspace_names "$HOME/dev/shop")" = "$(printf '%s\n' default shop-feat+login shop-fix+v2.1_retry-x+part "shop-${long//\//+}" | sort)" ]
+}
+
+@test "a name that starts with a dash is a name, not an option" {
+  git_repo_with_trunk shop
+  for name in -wip --draft -r; do
+    run --separate-stderr claude-worktree-create <<<"$(create_input "$name" "$HOME/dev/shop")"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HOME/jj-workspaces/shop-$name" ]
+  done
+  [ "$(workspace_names "$HOME/dev/shop")" = "$(printf '%s\n' default shop--wip shop---draft shop--r | sort)" ]
+}
+
+@test "a session started in a linked git worktree of a git-only repo colocates and uses the main checkout's repo" {
+  git_repo_with_trunk shop
+  for linked in "$HOME/dev/shop/.claude/worktrees/old" "$HOME/dev/shop-feature"; do
+    in_sandbox git -C "$HOME/dev/shop" worktree add -q -b "${linked##*/}" "$linked"
+  done
+  run --separate-stderr claude-worktree-create <<<"$(create_input agent-a1 "$HOME/dev/shop/.claude/worktrees/old")"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-agent-a1" ]
+  run --separate-stderr claude-worktree-create <<<"$(create_input agent-b2 "$HOME/dev/shop-feature")"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-agent-b2" ]
+  [ -d "$HOME/dev/shop/.jj/repo" ]
+  [ ! -e "$HOME/dev/shop/.claude/worktrees/old/.jj" ]
+  [ ! -e "$HOME/dev/shop-feature/.jj" ]
+  [ "$(workspace_names "$HOME/dev/shop")" = "default
+shop-agent-a1
+shop-agent-b2" ]
+}
+
+@test "sessions started at once in a git-only repo all start, in their own workspaces, round after round" {
+  for round in 1 2 3; do
+    git_repo_with_trunk "shop$round"
+    start_sessions_at_once "shop$round" 6
+  done
+}
+
+@test "sessions started at once in a colocated repo all start, in their own workspaces, round after round" {
+  for round in 1 2 3; do
+    git_repo_with_trunk "shop$round"
+    colocate "shop$round"
+    start_sessions_at_once "shop$round" 8
+  done
+}
+
 @test "fails with a message, and makes nothing, when the input lacks a name or a cwd or is not JSON" {
   git_repo_with_trunk shop
   for input in \
@@ -131,6 +275,25 @@ parent_commits() {
   [ "$status" -eq 0 ]
   [ "$output" = "$HOME/jj-workspaces/shop-readme-notes-d018f2" ]
   [ -e "$HOME/shim-used" ]
+}
+
+@test "starts a session in a repo whose mise.toml mise doesn't trust, with the deno mise gives HOME" {
+  git_repo_with_trunk shop
+  printf '[env]\nMIX_ENV = "dev"\n' >"$HOME/dev/shop/mise.toml"
+  deno_shim "$HOME/dev"
+  hide deno
+  run --separate-stderr in_sandbox PATH="$SANDBOX/path" "$SUITE_HOME/.local/bin/claude-worktree-create" \
+    <<<"$(create_input readme-notes-d018f2 "$HOME/dev/shop")"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-readme-notes-d018f2" ]
+}
+
+@test "with a mise that has no deno, starts the session with the deno on PATH" {
+  git_repo_with_trunk shop
+  deno_shim ""
+  run --separate-stderr claude-worktree-create <<<"$(create_input readme-notes-d018f2 "$HOME/dev/shop")"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-readme-notes-d018f2" ]
 }
 
 @test "is the WorktreeCreate command hook in the settings.json chezmoi installs, run the way Claude Code runs it" {

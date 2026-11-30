@@ -64,11 +64,16 @@ interface Repo {
   mainCheckout: string
 }
 
+/** The jj repo that the workspace folder at `root` belongs to, if it is one. */
+async function repoAt(root: string): Promise<Repo | undefined> {
+  const path = await repoOf(root)
+  return path === undefined ? undefined : { path, mainCheckout: dirname(dirname(path)) }
+}
+
 /** The jj repo of the workspace around the current directory, if there is one. */
 async function findRepo(): Promise<Repo | undefined> {
   const { success, stdout } = await run("jj", ["workspace", "root"])
-  const path = success ? await repoOf(stdout.trim()) : undefined
-  return path === undefined ? undefined : { path, mainCheckout: dirname(dirname(path)) }
+  return success ? await repoAt(stdout.trim()) : undefined
 }
 
 /** The jj repo of the workspace around the current directory. Throws outside one. */
@@ -78,32 +83,66 @@ async function currentRepo(): Promise<Repo> {
   return repo
 }
 
-/** Makes the git repo around the current directory a colocated jj repo, at its top level. */
-async function colocateGitRepo(): Promise<void> {
-  const { success, stdout } = await run("git", ["rev-parse", "--show-toplevel"])
-  if (!success) throw new Error("not inside a jj or git repository")
-  await runVisibly("jj", ["git", "init", "--colocate"], stdout.trim())
+/**
+ * The main checkout of the git repo around the current directory: the folder that holds git's common dir, which a
+ * linked worktree shares with it, or for a worktree of a bare repo, which has none, the worktree's own top level.
+ * Undefined outside a git repo.
+ */
+async function gitMainCheckout(): Promise<string | undefined> {
+  const { success, stdout } = await run("git", [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+    "--show-toplevel",
+  ])
+  if (!success) return undefined
+  const [commonDir, topLevel] = stdout.trim().split("\n")
+  return await canonicalPath(basename(commonDir) === ".git" ? dirname(commonDir) : topLevel)
 }
 
-/** The main checkout of the repo around the current directory. A git repo with no jj repo is colocated first. */
-async function repoMainCheckout(): Promise<string> {
-  const existing = await findRepo()
-  if (existing) return existing.mainCheckout
-  await colocateGitRepo()
-  const colocated = await findRepo()
+/** The jj repo whose main checkout is the git repo at `mainCheckout`, which jj colocates first if it has not yet. */
+async function colocatedRepo(mainCheckout: string): Promise<Repo> {
+  const existing = await repoAt(mainCheckout)
+  if (existing) return existing
+  await runVisibly("jj", ["git", "init", "--colocate"], mainCheckout)
+  const colocated = await repoAt(mainCheckout)
   if (!colocated) throw new Error("jj git init --colocate left no jj repo")
-  return colocated.mainCheckout
+  return colocated
 }
 
 async function exists(path: string): Promise<boolean> {
   return await Deno.stat(path).then(() => true, () => false)
 }
 
-/** The lowest N from 1 for which `<prefix>N` does not exist yet. */
-async function nextFreeNumber(prefix: string): Promise<number> {
-  let number = 1
-  while (await exists(`${prefix}${number}`)) number++
-  return number
+/**
+ * The folder whose lock serializes `create` in the repo at `mainCheckout`: its .git, which is there before jj colocates
+ * the repo and after, or the jj repo's own folder in a repo that git has no part in.
+ */
+async function lockFolder(mainCheckout: string): Promise<string> {
+  const git = join(mainCheckout, ".git")
+  return await exists(git) ? git : join(mainCheckout, ".jj", "repo")
+}
+
+/** How long `withLock` waits for another holder before it gives up. */
+const lockWaitSeconds = 120
+
+/**
+ * Runs `work` holding the lock on `folder`, so that another jjw-cmd that wants it waits until `work` is done. The lock
+ * is the kernel's, on the open folder, so it goes with its holder however that ends, and none is ever left stale.
+ * Throws after `lockWaitSeconds` of waiting.
+ */
+async function withLock<T>(folder: string, work: () => Promise<T>): Promise<T> {
+  const file = await Deno.open(folder)
+  try {
+    const deadline = Date.now() + lockWaitSeconds * 1000
+    while (!(await file.tryLock(true))) {
+      if (Date.now() > deadline) throw new Error(`another jjw-cmd held ${folder} for over ${lockWaitSeconds}s`)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    return await work()
+  } finally {
+    file.close()
+  }
 }
 
 /** A command line the script cannot make sense of. */
@@ -113,19 +152,26 @@ interface CreateOptions {
   name?: string
   /** The `-r` values, in the order given. */
   revisions: string[]
+  /** Take this repo's workspace for the name when there is one, and step past a path that anything else holds. */
+  reuse: boolean
 }
 
+/** Reads the `create` command line. After `--`, every argument is a name, even one that starts with a dash. */
 function parseCreateArgs(args: string[]): CreateOptions {
-  const options: CreateOptions = { revisions: [] }
+  const options: CreateOptions = { revisions: [], reuse: false }
+  let optionsEnded = false
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    if (arg === "-r") {
+    if (optionsEnded || !arg.startsWith("-")) {
+      if (options.name !== undefined) throw new UsageError(`unexpected argument: ${arg}`)
+      options.name = arg
+    } else if (arg === "--") optionsEnded = true
+    else if (arg === "--reuse") options.reuse = true
+    else if (arg === "-r") {
       const revision = args[++i]
       if (revision === undefined) throw new UsageError("-r needs a revset")
       options.revisions.push(revision)
-    } else if (arg.startsWith("-")) throw new UsageError(`unknown option: ${arg}`)
-    else if (options.name !== undefined) throw new UsageError(`unexpected argument: ${arg}`)
-    else options.name = arg
+    } else throw new UsageError(`unknown option: ${arg}`)
   }
   return options
 }
@@ -153,9 +199,22 @@ async function placeFile(
   await place(`${fromRoot}/${file}`, `${toRoot}/${file}`)
 }
 
-/** Copies the files that are both listed in the main checkout's .worktreeinclude and ignored by its .gitignore. */
+/** Copies the file at `from` to `to`. A symlink is made again as one, pointing where it did, even at nothing. */
+async function copyEntry(from: string, to: string): Promise<void> {
+  if ((await Deno.lstat(from)).isSymlink) await Deno.symlink(await Deno.readLink(from), to)
+  else await Deno.copyFile(from, to)
+}
+
+/**
+ * Copies the files that are both listed in the main checkout's .worktreeinclude and ignored by its .gitignore. It takes
+ * git to tell which those are, so a jj repo with no git beside it gets none, with a line that says so.
+ */
 async function copyIncludedFiles(mainCheckout: string, workspacePath: string): Promise<void> {
   if (!(await exists(`${mainCheckout}/.worktreeinclude`))) return
+  if (!(await exists(`${mainCheckout}/.git`))) {
+    console.error("jjw-cmd: the repo has no git beside jj to read .worktreeinclude with, so nothing was copied")
+    return
+  }
   const [listed, ignored] = await Promise.all([
     gitFiles(mainCheckout, "--others", "--ignored", "--exclude-from=.worktreeinclude"),
     gitFiles(mainCheckout, "--others", "--ignored", "--exclude-standard"),
@@ -164,7 +223,7 @@ async function copyIncludedFiles(mainCheckout: string, workspacePath: string): P
   await Promise.all(
     listed
       .filter((file) => ignoredFiles.has(file))
-      .map((file) => placeFile(Deno.copyFile, mainCheckout, workspacePath, file)),
+      .map((file) => placeFile(copyEntry, mainCheckout, workspacePath, file)),
   )
 }
 
@@ -197,24 +256,101 @@ async function linkLocalFiles(mainCheckout: string, workspacePath: string): Prom
   )
 }
 
-/** ~/jj-workspaces/<repo>-<name>, or <repo>-<next free number>. Refuses a path that's taken. */
-async function newWorkspacePath(mainCheckout: string, name: string | undefined): Promise<string> {
-  const prefix = `${Deno.env.get("HOME")}/jj-workspaces/${basename(mainCheckout)}-`
-  const path = `${prefix}${name ?? await nextFreeNumber(prefix)}`
-  if (await exists(path)) throw new Error(`${basename(path)} already exists`)
-  return path
+/** The path `create` tries on its `attempt`th go: `<prefix>NAME`, then `<prefix>NAME-2`, -3…, or `<prefix>1`, 2… */
+function candidatePath(prefix: string, name: string | undefined, attempt: number): string {
+  if (name === undefined) return `${prefix}${attempt}`
+  return attempt === 1 ? `${prefix}${name}` : `${prefix}${name}-${attempt}`
 }
 
-/** Creates the workspace `newWorkspacePath` names, with its files copied and linked, and returns its path. */
-async function createWorkspace({ name, revisions }: CreateOptions): Promise<string> {
-  if (name?.includes("/")) throw new Error(`Name can't contain /: ${name}`)
-  const mainCheckout = await repoMainCheckout()
-  const path = await newWorkspacePath(mainCheckout, name)
-  await Deno.mkdir(dirname(path), { recursive: true })
-  await runVisibly("jj", ["workspace", "add", ...revisions.flatMap((revision) => ["-r", revision]), path])
-  await copyIncludedFiles(mainCheckout, path)
-  await linkLocalFiles(mainCheckout, path)
-  return path
+/**
+ * What holds a path where `create` could put a workspace: nothing; a workspace of this repo whose folder is there; or
+ * anything else, such as another repo's workspace, a stray folder, or a workspace jj still lists after its folder went,
+ * whose name jj won't give out twice.
+ */
+type Occupant = "nothing" | "this repo's workspace" | "something else"
+
+/** What holds `path` for a new workspace of `repo`, given its workspaces and their folders' canonical paths. */
+async function occupantOf(
+  path: string,
+  repo: Repo,
+  workspaces: Workspace[],
+  roots: (string | null)[],
+): Promise<Occupant> {
+  const canonical = await canonicalPath(path)
+  const listedHere = roots.includes(canonical)
+  if (!(await exists(path))) {
+    return listedHere || workspaces.some(({ name }) => name === basename(path)) ? "something else" : "nothing"
+  }
+  return listedHere && await repoOf(path) === repo.path ? "this repo's workspace" : "something else"
+}
+
+/** Where the new workspace goes, and whether this repo's workspace is there already. */
+interface Placement {
+  path: string
+  reused: boolean
+}
+
+/**
+ * Where `create` puts the workspace: ~/jj-workspaces/<repo>-<name>, or <repo>-<n> for the lowest n that nothing holds.
+ * A name that something holds is refused, unless `reuse` is set: then this repo's workspace there is taken as it is,
+ * and anything else steps on to <repo>-<name>-2, -3 and so on.
+ */
+async function placeWorkspace(repo: Repo, { name, reuse }: CreateOptions, jjDir?: string): Promise<Placement> {
+  const prefix = `${Deno.env.get("HOME")}/jj-workspaces/${basename(repo.mainCheckout)}-`
+  const workspaces = await listWorkspaces(jjDir)
+  const roots = await Promise.all(workspaces.map(({ root }) => root && canonicalPath(root)))
+  for (let attempt = 1;; attempt++) {
+    const path = candidatePath(prefix, name, attempt)
+    const occupant = await occupantOf(path, repo, workspaces, roots)
+    if (occupant === "nothing") return { path, reused: false }
+    if (reuse && occupant === "this repo's workspace") return { path, reused: true }
+    if (name !== undefined && !reuse) throw new Error(`${basename(path)} already exists`)
+  }
+}
+
+/**
+ * Creates the workspace `placeWorkspace` picks, with its files copied and linked, and returns its path. A git repo
+ * with no jj repo is colocated first, at its main checkout. One create at a time runs in a repo: two at once would race
+ * in jj's and git's records.
+ */
+async function createWorkspace(options: CreateOptions): Promise<string> {
+  if (options.name?.includes("/")) throw new Error(`Name can't contain /: ${options.name}`)
+  const here = await findRepo()
+  const mainCheckout = here?.mainCheckout ?? await gitMainCheckout()
+  if (mainCheckout === undefined) throw new Error("not inside a jj or git repository")
+  return await withLock(await lockFolder(mainCheckout), async () => {
+    const repo = here ?? await colocatedRepo(mainCheckout)
+    // jj runs where the command does when that is in the repo, so that -r @ is the workspace you are in.
+    const jjDir = here ? undefined : repo.mainCheckout
+    const { path, reused } = await placeWorkspace(repo, options, jjDir)
+    if (reused) {
+      console.error(`jjw-cmd: ${basename(path)} is this repo's workspace already, so it is reused`)
+      return path
+    }
+    await Deno.mkdir(dirname(path), { recursive: true })
+    const revisions = options.revisions.flatMap((revision) => ["-r", revision])
+    try {
+      await runVisibly("jj", ["workspace", "add", ...revisions, path], jjDir)
+      await copyIncludedFiles(repo.mainCheckout, path)
+      await linkLocalFiles(repo.mainCheckout, path)
+    } catch (error) {
+      await undoCreate(path, repo, jjDir).catch((undoError) => console.error(`jjw-cmd: ${undoError.message}`))
+      throw error
+    }
+    return path
+  })
+}
+
+/**
+ * Takes away what a create that failed left at `path`, where nothing was when it began: the folder, jj's record of the
+ * workspace if jj got that far, and git's worktree entry.
+ */
+async function undoCreate(path: string, repo: Repo, jjDir?: string): Promise<void> {
+  const name = basename(path)
+  const recorded = (await listWorkspaces(jjDir)).some((workspace) => workspace.name === name)
+  await deleteWorkspaceFolder(path)
+  if (recorded) await runVisibly("jj", ["workspace", "forget", name], jjDir)
+  await pruneGitWorktrees(repo)
 }
 
 interface Workspace {
@@ -238,17 +374,18 @@ function commitFields(commit: string): string {
 type WorkspaceRow = [name: string, current: boolean, root: string | null, changeId: string, description: string]
 
 /**
- * The repo's workspaces, read from `jj workspace list` through a template that prints one JSON array each.
+ * The repo's workspaces, read from `jj workspace list`, run in `dir` or else here, through a template that prints one
+ * JSON array each.
  * A working copy that is empty and has no description is a fresh start, so its row shows its parent, the first one
  * for a merge.
  */
-async function listWorkspaces(): Promise<Workspace[]> {
+async function listWorkspaces(dir?: string): Promise<Workspace[]> {
   const template = `"[" ++ json(name) ++ "," ++ json(self.current_workspace()) ++ "," ++ json(self.root()) ++ "," ++ if(
     target.empty() && !target.description(),
     ${commitFields("target.parents().first()")},
     ${commitFields("target")},
   ) ++ "]\\n"`
-  const { success, stdout, stderr } = await run("jj", ["workspace", "list", "--color", "never", "-T", template])
+  const { success, stdout, stderr } = await run("jj", ["workspace", "list", "--color", "never", "-T", template], dir)
   if (!success) throw new Error(stderr.trim())
   return stdout.split("\n").filter((line) => line).map((line) => {
     const [name, current, root, changeId, description]: WorkspaceRow = JSON.parse(line)
@@ -284,15 +421,18 @@ function printPath(path: string): void {
 interface RemoveOptions {
   /** Forget the workspaces and delete their folders, without recording their working copies first. */
   discard: boolean
+  /** Skip a target that is no workspace and has no folder, since nothing of it is left to remove. */
+  missingOk: boolean
   /** The workspace names and folder paths, as given. */
   targets: string[]
 }
 
-/** Reads the `rm` command line: any number of targets, and the `--discard` flag among them. */
+/** Reads the `rm` command line: any number of targets, and the `--discard` and `--missing-ok` flags among them. */
 function parseRemoveArgs(args: string[]): RemoveOptions {
-  const options: RemoveOptions = { discard: false, targets: [] }
+  const options: RemoveOptions = { discard: false, missingOk: false, targets: [] }
   for (const arg of args) {
     if (arg === "--discard") options.discard = true
+    else if (arg === "--missing-ok") options.missingOk = true
     else if (arg.startsWith("-")) throw new UsageError(`unknown option: ${arg}`)
     else options.targets.push(arg)
   }
@@ -332,17 +472,22 @@ async function canonicalPath(path: string): Promise<string> {
   }
 }
 
-/** The workspaces that the targets name, or whose folders they give, in the order of the targets. */
-async function findWorkspaces(workspaces: Workspace[], targets: string[]): Promise<Workspace[]> {
+/**
+ * The workspaces that the targets name, or whose folders they give, in the order of the targets. With `missingOk`, a
+ * target that is neither and has no folder is left out, with a line on stderr.
+ */
+async function findWorkspaces(workspaces: Workspace[], targets: string[], missingOk: boolean): Promise<Workspace[]> {
   const roots = await Promise.all(workspaces.map(({ root }) => root && canonicalPath(root)))
-  return await Promise.all(targets.map(async (target) => {
+  const found = await Promise.all(targets.map(async (target) => {
     const named = workspaces.find(({ name }) => name === target)
     if (named) return named
     const path = await canonicalPath(target)
-    const found = workspaces.find((_, i) => roots[i] === path)
-    if (!found) throw new Error(`no workspace named or at ${target}`)
-    return found
+    const atPath = workspaces.find((_, i) => roots[i] === path)
+    if (atPath) return atPath
+    if (!missingOk || await exists(path)) throw new Error(`no workspace named or at ${target}`)
+    console.error(`jjw-cmd: ${target} is no workspace and has no folder, so there is nothing to remove`)
   }))
+  return found.filter((workspace) => workspace !== undefined)
 }
 
 /**
@@ -378,27 +523,33 @@ async function pruneGitWorktrees({ mainCheckout }: Repo): Promise<void> {
 }
 
 /**
- * Removes the workspaces. By default jj records each working copy in a commit, forgets the
- * workspace and deletes its folder. With `discard` the working copy goes unrecorded, and the
- * folders go before jj forgets the workspaces, so a delete that fails leaves them listed.
+ * Removes the workspaces, running jj in `jjDir` or else here. By default jj records each working copy in a commit,
+ * forgets the workspace and deletes its folder. With `discard` the working copy goes unrecorded, and the folders go
+ * before jj forgets the workspaces, so a delete that fails leaves them listed. Git's entries for folders that are gone
+ * go either way, even when there was no workspace to remove.
  */
-async function removeWorkspaces(selected: Workspace[], discard: boolean, repo: Repo): Promise<void> {
+async function removeWorkspaces(selected: Workspace[], discard: boolean, repo: Repo, jjDir?: string): Promise<void> {
   const names = selected.map(({ name }) => name)
-  if (discard) {
-    await deleteFolders(selected)
-    await runVisibly("jj", ["workspace", "forget", ...names])
-  } else await runVisibly("jj", ["workspace", "remove", ...names])
+  if (discard) await deleteFolders(selected)
+  if (names.length > 0) await runVisibly("jj", ["workspace", discard ? "forget" : "remove", ...names], jjDir)
   await pruneGitWorktrees(repo)
 }
 
-/** Removes the workspaces the targets name or give the folders of, if every one of them can go. */
-async function removeTargets({ discard, targets }: RemoveOptions): Promise<void> {
-  const selected = await findWorkspaces(await listWorkspaces(), targets)
-  const repo = await currentRepo()
+/**
+ * Removes the workspaces the targets name or give the folders of, if every one of them can go. The repo is the one
+ * around the current directory, or outside any jj workspace, the one whose workspace folder the first target is.
+ */
+async function removeTargets({ discard, missingOk, targets }: RemoveOptions): Promise<void> {
+  const here = await findRepo()
+  const repo = here ?? await repoAt(targets[0])
+  if (!repo) throw new Error("not inside a jj workspace")
+  // jj runs where the command does when that is in the repo, so that it marks the workspace you are in.
+  const jjDir = here ? undefined : repo.mainCheckout
+  const selected = await findWorkspaces(await listWorkspaces(jjDir), targets, missingOk)
   const refusals = await Promise.all(selected.map((workspace) => removalRefusal(workspace, repo)))
   const refusal = refusals.find((reason) => reason)
   if (refusal) throw new Error(refusal)
-  await removeWorkspaces(selected, discard, repo)
+  await removeWorkspaces(selected, discard, repo, jjDir)
 }
 
 /** Runs Rex's command-line tool and returns what it printed. Rex puts it on the PATH of the terminals it opens. */
@@ -579,7 +730,7 @@ async function pickWorkspace(): Promise<void> {
         return printPath(folderOf(workspace))
       case "new": {
         const name = await exitOnCancel(inquirer, inquirer.input({ message: "Name (empty for next number)" }))
-        return printPath(await createWorkspace({ name: name.trim() || undefined, revisions: [] }))
+        return printPath(await createWorkspace({ name: name.trim() || undefined, revisions: [], reuse: false }))
       }
       case "open":
         return await openRexTab(folderOf(workspace))
@@ -599,13 +750,17 @@ async function pickWorkspace(): Promise<void> {
   }
 }
 
-const usage = `Usage: jjw-cmd create [name] [-r <revset>]...
+const usage = `Usage: jjw-cmd create [--reuse] [-r <revset>]... [--] [name]
        jjw-cmd ls
-       jjw-cmd rm [--discard] <name-or-path>...
+       jjw-cmd rm [--discard] [--missing-ok] <name-or-path>...
        jjw-cmd [cd]
 
   create, c   Make a jj workspace at ~/jj-workspaces/<repo>-<name>, or <repo>-<n> for the
-              lowest free number n, with its parents set by each -r.
+              lowest n that no folder and no workspace of the repo has, with its parents set
+              by each -r. A git repo is colocated first, at its main checkout. With --reuse,
+              a name whose workspace of this repo is there already gets that one's path, and
+              one whose path anything else holds gets the first free -2, -3 and so on. After
+              --, a name may start with a dash.
   ls          List the repo's workspaces, one row each: a star on the current one, its name,
               the change id of its working copy and the first line of that change's
               description. A working copy that is empty and has no description shows its
@@ -616,6 +771,9 @@ const usage = `Usage: jjw-cmd create [name] [-r <revset>]...
               recorded yet is lost. Nothing is removed unless every argument names a workspace
               other than the main checkout, whose .jj holds the repo, and the one the command
               runs in, and whose folder, if it is still there, is a workspace of this repo.
+              Outside any jj workspace, the repo is the one whose workspace folder the first
+              argument is. With --missing-ok, an argument that is no workspace and has no
+              folder is skipped, with a note.
   cd          Pick a workspace from the ls rows, the same as no subcommand, with j, k and the
               arrows. Enter hands its folder to the jjw shell function to cd into; n makes a
               new workspace and does the same; o opens it in a new tab of the Rex terminal
