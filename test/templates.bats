@@ -184,6 +184,69 @@ a, squashed" ]
 a, squashed conflict=false" ]
 }
 
+@test "jj config: jj restack moves only the stack under @, and leaves another workspace's branch where it is" {
+  chezmoi_config
+  mkdir -p "$HOME/.config/jj"
+  render dot_config/jj/config.toml.tmpl >"$HOME/.config/jj/config.toml"
+  mkdir "$HOME/repo" && cd "$HOME/repo"
+  in_sandbox jj git init --quiet
+  in_sandbox jj config set --repo 'revset-aliases."trunk()"' main
+  echo base >base
+  in_sandbox jj commit --quiet -m base
+  in_sandbox jj bookmark create --quiet main -r @-
+  echo mine >mine
+  in_sandbox jj commit --quiet -m mine
+  # Another session's branch, also off the old main.
+  in_sandbox jj new --quiet main
+  echo other >other
+  in_sandbox jj commit --quiet -m other
+  in_sandbox jj new --quiet main
+  echo next >next
+  in_sandbox jj commit --quiet -m "on main"
+  in_sandbox jj bookmark set --quiet main -r @-
+  in_sandbox jj edit --quiet 'description(exact:"mine\n")'
+
+  run in_sandbox jj restack
+  [ "$status" -eq 0 ]
+  run in_sandbox jj log --no-graph -r 'main::' -T 'description.first_line() ++ "\n"'
+  [ "$output" = "mine
+on main" ]
+  run in_sandbox jj log --no-graph -r 'description(exact:"other\n")-' -T 'description.first_line()'
+  [ "$output" = base ]
+}
+
+@test "jj config: jj restack takes the stack to move, and mine() catches up every branch" {
+  chezmoi_config
+  mkdir -p "$HOME/.config/jj"
+  render dot_config/jj/config.toml.tmpl >"$HOME/.config/jj/config.toml"
+  mkdir "$HOME/repo" && cd "$HOME/repo"
+  in_sandbox jj git init --quiet
+  in_sandbox jj config set --repo 'revset-aliases."trunk()"' main
+  echo base >base
+  in_sandbox jj commit --quiet -m base
+  in_sandbox jj bookmark create --quiet main -r @-
+  for change in one two; do
+    in_sandbox jj new --quiet main
+    echo "$change" >"$change"
+    in_sandbox jj commit --quiet -m "$change"
+  done
+  in_sandbox jj new --quiet main
+  echo next >next
+  in_sandbox jj commit --quiet -m "on main"
+  in_sandbox jj bookmark set --quiet main -r @-
+
+  run in_sandbox jj restack 'description(exact:"one\n")'
+  [ "$status" -eq 0 ]
+  run in_sandbox jj log --no-graph -r 'description(exact:"one\n")- | description(exact:"two\n")-' -T 'description.first_line() ++ "\n"'
+  [ "$output" = "on main
+base" ]
+
+  run in_sandbox jj restack 'mine()'
+  [ "$status" -eq 0 ]
+  run in_sandbox jj log --no-graph -r 'description(exact:"two\n")-' -T 'description.first_line()'
+  [ "$output" = "on main" ]
+}
+
 @test "zshrc: renders to valid zsh, for both answers" {
   for machine in work personal; do
     chezmoi_config machineType=$machine
