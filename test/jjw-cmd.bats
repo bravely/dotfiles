@@ -4,7 +4,9 @@
 # installs it. `jjw-cmd create`, `ls` and `rm` run against real jj and git in
 # repositories built under the test's fake HOME; the assertions read what they left
 # on disk, in jj's commits and workspace list and in git's worktree list, and what `ls`
-# prints. The last tests check what chezmoi installs for it.
+# prints. The picker (bare `jjw-cmd`, or `cd`) runs on a terminal that expect types
+# keys into, and its tests read the path it hands over, what it drew, and the same
+# state. The last tests check what chezmoi installs for it.
 
 bats_require_minimum_version 1.5.0
 load harness
@@ -713,6 +715,260 @@ shop-a" ]
   for file in .claude/settings.local.json .claude/notes/todo.md CLAUDE.local.md; do
     [ "$(cat "$HOME/dev/shop/$file")" = "local $file" ]
   done
+}
+
+# pick STEPS [NAME=value...] [ARGS...]: jjw-cmd ARGS (none, for the bare command) on a terminal
+# that STEPS drive (see on_terminal), run the way the jjw function runs it, with JJW_CD_FD
+# naming a pipe. Prints the path that jjw-cmd hands over on that pipe. What it drew on the
+# terminal is in $HOME/screen. Environment words go to jjw-cmd, as for in_sandbox.
+pick() {
+  local steps=$1; shift
+  local -a env_words=()
+  while [[ ${1-} == [A-Za-z_]*=* ]]; do env_words+=("$1"); shift; done
+  on_terminal "$steps" JJW_CD_FD=3 "${env_words[@]}" "$SUITE_HOME/.local/bin/jjw-cmd" "$@" 3>&1 >"$HOME/screen"
+}
+
+# Fails unless each row that `jjw-cmd ls` prints is on the screen the picker drew.
+screen_shows_ls_rows() {
+  local row
+  jjw-cmd ls >"$HOME/rows" || return 1
+  while IFS= read -r row; do
+    grep -qF -- "$row" "$HOME/screen" || { echo "not on the screen: $row" >&2; return 1; }
+  done <"$HOME/rows"
+}
+
+@test "bare jjw-cmd and cd show the ls rows, starting on the workspace they run in, and Enter hands over that one's path" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  jjw-cmd create b
+  cd "$HOME/jj-workspaces/shop-a"
+  for arguments in "" cd; do
+    run --separate-stderr pick 'expect Workspaces; send \r' $arguments
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HOME/jj-workspaces/shop-a" ]
+    screen_shows_ls_rows
+    grep -qF "enter cd · n new · o open in new tab · l log · d remove · q quit" "$HOME/screen"
+  done
+}
+
+@test "j and the down arrow move the picker down a row, k and the up arrow up one, and Enter hands over that path" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  jjw-cmd create b
+  cd "$HOME/jj-workspaces/shop-a"
+  for keys in j '$down'; do
+    run --separate-stderr pick "expect Workspaces; send $keys\\r"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HOME/jj-workspaces/shop-b" ]
+  done
+  for keys in k '$up'; do
+    run --separate-stderr pick "expect Workspaces; send $keys\\r"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$HOME/dev/shop" ]
+  done
+}
+
+@test "in a list shorter than the screen, Page Down goes to the last row and Page Up to the first" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  jjw-cmd create b
+  run --separate-stderr pick 'expect Workspaces; send "\033\[6~\r"'
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-b" ]
+  run --separate-stderr pick 'expect Workspaces; send "jj\033\[5~\r"'
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/dev/shop" ]
+}
+
+@test "bare jjw-cmd and cd fail at once, with usage, when stdin is no terminal, and cd takes no argument" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  for arguments in "" cd; do
+    run --separate-stderr jjw-cmd $arguments
+    [ "$status" -eq 2 ]
+    [ -z "$output" ]
+    [[ $stderr == *"the picker needs a terminal to read keys from"* ]] || false
+    [[ $stderr == *"Usage: jjw-cmd create"*"jjw-cmd [cd]"* ]] || false
+    run --separate-stderr jjw-cmd $arguments <<<"q"
+    [ "$status" -eq 2 ]
+    [[ $stderr == *"the picker needs a terminal to read keys from"* ]] || false
+  done
+  run --separate-stderr jjw-cmd cd foo
+  [ "$status" -eq 2 ]
+  [[ $stderr == *"unexpected argument: foo"* ]] || false
+}
+
+@test "q, Esc and Ctrl+C quit the picker and hand over no path" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  for key in q '$esc' '\003'; do
+    run --separate-stderr pick "expect Workspaces; send j$key"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+  done
+}
+
+@test "d asks before removing the highlighted workspace, and no removes nothing and goes back to the list" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  run --separate-stderr pick "expect Workspaces; send jd; expect {Delete $HOME/jj-workspaces/shop-a?}; send n\\r; expect Workspaces; send q"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(workspace_names)" = "default
+shop-a" ]
+  [ -d "$HOME/jj-workspaces/shop-a" ]
+}
+
+@test "d, then yes, removes the highlighted workspace as rm does, and the list comes back on the same row without it" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  jjw-cmd create b
+  put_file "$HOME/jj-workspaces/shop-a/unsaved.txt" "unsaved work"
+  run --separate-stderr pick "expect Workspaces; send jd; expect {Delete $HOME/jj-workspaces/shop-a?}; send y\\r; expect Workspaces; send \\r"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-b" ]
+  [ "$(workspace_names)" = "default
+shop-b" ]
+  [ ! -e "$HOME/jj-workspaces/shop-a" ]
+  [ "$(recorded_content unsaved.txt)" = "unsaved work" ]
+  [ "$(git_worktrees)" = "$HOME/dev/shop
+$HOME/jj-workspaces/shop-b" ]
+}
+
+@test "d refuses the default workspace and the one it runs in as rm does, without asking, and the list stays" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  run --separate-stderr pick "expect Workspaces; send d; expect {can't remove the default workspace}; expect Workspaces; send q"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(grep -c Delete "$HOME/screen")" -eq 0 ]
+  cd "$HOME/jj-workspaces/shop-a"
+  run --separate-stderr pick "expect Workspaces; send d; expect {can't remove shop-a: it is the workspace you are in}; expect Workspaces; send q"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(grep -c Delete "$HOME/screen")" -eq 0 ]
+  [ "$(workspace_names)" = "default
+shop-a" ]
+}
+
+@test "n asks for a name, makes the workspace as create does, and hands over its path, and no name takes the next number" {
+  local_files_repo shop
+  cd "$HOME/dev/shop"
+  run --separate-stderr pick 'expect Workspaces; send n; expect {Name (empty for next number)}; send foo\r'
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-foo" ]
+  [ "$(readlink "$HOME/jj-workspaces/shop-foo/CLAUDE.local.md")" = "$HOME/dev/shop/CLAUDE.local.md" ]
+  run --separate-stderr pick 'expect Workspaces; send n; expect {Name (empty for next number)}; send \r'
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-1" ]
+  [ "$(workspace_names)" = "default
+shop-1
+shop-foo" ]
+}
+
+@test "o opens the highlighted workspace in a new Rex tab right after this one, shows it, and hands over no path" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  run --separate-stderr pick 'expect Workspaces; send jo' REX_SESSION=session-1 REX_BLOCK=block-1
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  stub rex calls >"$HOME/calls"
+  # Finding this tab and making the new one don't wait for each other, so either comes first.
+  [ "$(head -2 "$HOME/calls" | sort)" = "block inspect -s session-1 block-1 --json
+window new -s session-1 -c $HOME/jj-workspaces/shop-a --json" ]
+  [ "$(tail -n +3 "$HOME/calls")" = "window move -s session-1 window-new --after window-here
+do session.select session_id=session-1 window_id=window-new" ]
+}
+
+@test "o outside a Rex terminal says so, opens nothing, and hands over no path" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  run --separate-stderr pick 'expect Workspaces; send jo'
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  grep -q "jjw-cmd: not in a Rex terminal" "$HOME/screen"
+  [ -z "$(stub rex calls)" ]
+}
+
+@test "with no rex on PATH, as outside Rex, jjw-cmd says nothing about it until o, which says rex is not on PATH" {
+  hide rex
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  run --separate-stderr jjw-cmd ls
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  run --separate-stderr pick 'expect Workspaces; send jo' REX_SESSION=session-1 REX_BLOCK=block-1
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  grep -q "jjw-cmd: rex is not on PATH" "$HOME/screen"
+}
+
+@test "l shows jj log as the highlighted workspace sees it, and hands over no path" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  describe_in "$HOME/jj-workspaces/shop-a" "Work in a"
+  a_id=$(cd "$HOME/jj-workspaces/shop-a" && change_id @)
+  run --separate-stderr pick 'expect Workspaces; send jl'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  # jj log marks the working copy of the workspace it runs in with a bare @.
+  grep -q "@  $a_id " "$HOME/screen"
+}
+
+@test "Enter on a workspace that jj has no folder recorded for says so and hands over no path" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  # jj keeps each workspace's folder in this file. Without it, no workspace has one.
+  rm "$HOME/dev/shop/.jj/repo/workspace_store/index"
+  run --separate-stderr pick 'expect Workspaces; send j\r'
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  grep -q "jjw-cmd: jj has no folder recorded for shop-a" "$HOME/screen"
+}
+
+@test "a package.json in HOME, above the installed script, neither breaks jjw-cmd nor gets a deno.lock beside it" {
+  # Deno looks for a project around the script it runs, and a package.json would make it look
+  # for the script's npm imports in the node_modules beside it.
+  printf '{}\n' >"$HOME/package.json"
+  mkdir "$HOME/node_modules"
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  run --separate-stderr in_sandbox "$HOME/.local/bin/jjw-cmd" ls
+  [ "$status" -eq 0 ]
+  [[ $output == *default* ]] || false
+  # ls imports no npm package, so only the picker, which loads Inquirer, can show the break.
+  run --separate-stderr on_terminal 'expect Workspaces; send q' "$HOME/.local/bin/jjw-cmd"
+  [ "$status" -eq 0 ]
+  [[ $output == *Workspaces* ]] || false
+  [ ! -e "$HOME/deno.lock" ]
+}
+
+@test "create, ls and rm run with an empty Deno cache and no network, since only the picker needs Inquirer" {
+  # What a machine that has never run the picker has: no npm packages cached.
+  rm "$HOME/Library/Caches/deno/npm"
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  run --separate-stderr jjw-cmd create a
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-a" ]
+  run --separate-stderr jjw-cmd ls
+  [ "$status" -eq 0 ]
+  [[ $output == *shop-a* ]] || false
+  run --separate-stderr jjw-cmd rm shop-a
+  [ "$status" -eq 0 ]
+  [ "$(workspace_names)" = default ]
 }
 
 @test "chezmoi installs jjw-cmd as an executable in ~/.local/bin" {

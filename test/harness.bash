@@ -9,6 +9,8 @@
 #                      chezmoi installs it, inside the sandbox. `run claude-rc ensure`
 #                      reads as the command line.
 #   in_sandbox CMD...  anything else, through the same gateway.
+#   on_terminal STEPS CMD...
+#                      the same, on a terminal that expect drives with STEPS.
 #   stub TOOL VERB..   configure or read back a stub: `stub gh route rulesets <<JSON`,
 #                      `stub launchctl calls`.
 #   hide TOOL...       the tool is not installed for the rest of the test.
@@ -47,7 +49,8 @@ teardown() { sandbox_check; }
 # sandbox_init [ROOT]
 # Everything a test can touch lives under ROOT (default: the test's own tmpdir):
 #   $HOME        a copy of the golden home: the scripts as chezmoi installs them,
-#                the claude stub at ~/.local/bin/claude, a git identity that never signs
+#                the claude stub at ~/.local/bin/claude, a git identity that never signs,
+#                and Deno's cache, ~/Library/Caches/deno, whose npm packages are the suite's
 #   $STUB_STATE  where the stubs keep their state
 #   $SANDBOX/tmp TMPDIR for the scripts
 # ROOT is resolved with pwd -P: macOS's /var is /private/var, and git, zsh and
@@ -62,6 +65,11 @@ sandbox_init() {
   DOMAIN=gui/$(id -u)
   mkdir -p "$HOME" "$STUB_STATE" "$SANDBOX/tmp"
   [ -z "${SUITE_HOME:-}" ] || cp -R "$SUITE_HOME/." "$HOME/"
+  # Deno writes the rest of its cache as it runs, so that part is the test's own. The
+  # packages are only read, and linking them is much cheaper than copying them every test.
+  if [ -n "${SUITE_DENO_NPM:-}" ]; then
+    mkdir -p "$HOME/Library/Caches/deno" && ln -s "$SUITE_DENO_NPM" "$HOME/Library/Caches/deno/npm"
+  fi
   # A test starts where a user's shell would: in HOME. A relative path in a test, or a
   # script's temp file (bash 3.2 puts here-documents in the cwd under the seatbelt), lands
   # in the sandbox, never in the repo checkout.
@@ -91,6 +99,46 @@ sandbox_check() {
 # on stdin takes itself for a remote shell and skips $BASH_ENV, which agent harnesses
 # (and some CI wrappers) hand to bats.
 in_sandbox() {
+  sandbox_command "$@" || return
+  if [ -p /dev/stdin ] || [ -f /dev/stdin ]; then
+    "${SANDBOX_COMMAND[@]}"
+  else
+    "${SANDBOX_COMMAND[@]}" </dev/null
+  fi
+}
+
+# on_terminal STEPS [NAME=value...] CMD [ARGS...]
+# CMD as in_sandbox runs it, but on a terminal: a pseudo-terminal 250 columns wide that
+# expect opens and drives with STEPS, a script of expect's own commands such as
+# `expect Workspaces; send j\r`, where $up, $down and $esc are those keys. Prints all that
+# CMD drew, and exits with its status, or 124 when a step waits 10 seconds for text that
+# never comes. expect runs outside the seatbelt because the profile closes /dev/ptmx, so
+# nothing inside it can open a terminal. CMD gets the terminal as its stdin, stdout and
+# stderr, and every other descriptor the caller holds.
+on_terminal() {
+  local steps=$1; shift
+  sandbox_command "$@" || return
+  /usr/bin/expect -f - "$steps" "${SANDBOX_COMMAND[@]}" <<'EXPECT'
+set timeout 10
+set stty_init "rows 40 columns 250"
+set up "\033\[A"
+set down "\033\[B"
+set esc "\033"
+spawn -noecho {*}[lrange $argv 1 end]
+expect_after {
+  timeout { puts stderr "\non_terminal: timed out"; exec kill -9 [exp_pid]; exit 124 }
+  eof { puts stderr "\non_terminal: the command ended while a step waited"; exit 125 }
+}
+eval [lindex $argv 0]
+expect eof
+exit [lindex [wait] 3]
+EXPECT
+}
+
+# sandbox_command [NAME=value...] CMD [ARGS...]
+# Sets SANDBOX_COMMAND to the command line that runs CMD in the sandbox, for in_sandbox
+# and on_terminal: under `env -i` with the environment below, under the seatbelt profile.
+sandbox_command() {
   [ -n "${SANDBOX:-}" ] || { echo "in_sandbox: sandbox_init has not run" >&2; return 99; }
   case $HOME in "$SANDBOX"/*) ;; *) echo "in_sandbox: HOME is outside the sandbox: $HOME" >&2; return 99 ;; esac
   local black_hole=http://127.0.0.1:9
@@ -109,11 +157,7 @@ in_sandbox() {
   [ -z "${SUITE_PROFILE:-}" ] || confine=(
     /usr/bin/sandbox-exec -D "ROOT=$SANDBOX" -D "REAL_HOME=$SUITE_REAL_HOME" -D "REPO=$REPO_ROOT"
     -f "$SUITE_PROFILE")
-  if [ -p /dev/stdin ] || [ -f /dev/stdin ]; then
-    env -i "${sandbox_env[@]}" "${confine[@]}" "$@"
-  else
-    env -i "${sandbox_env[@]}" "${confine[@]}" "$@" </dev/null
-  fi
+  SANDBOX_COMMAND=(env -i "${sandbox_env[@]}" "${confine[@]}" "$@")
 }
 
 # hide TOOL...: the named tools are not installed for the rest of this test.
@@ -258,6 +302,12 @@ suite_build() {
   chezmoi_apply --destination "$golden" \
     "$golden/.local/bin" "$golden/.claude/statusline.sh" "$golden/.claude/shell-env.sh"
   ln -s "$tools/claude" "$golden/.local/bin/claude"
+  # The npm packages jjw-cmd imports, fetched here, outside the seatbelt: the suite's one use
+  # of the network. Each test's Deno cache links to them (sandbox_init), so jjw-cmd loads
+  # them offline, as on a machine that has run it once.
+  DENO_DIR=$suite/deno "$tools/deno" cache --quiet --no-config "$golden/.local/bin/jjw-cmd" ||
+    { echo "setup_suite: deno cache could not fetch the modules jjw-cmd imports" >&2; return 1; }
+  export SUITE_DENO_NPM=$suite/deno/npm
   # Outside any test's HOME on purpose: applying this repo's own ~/.gitconfig must not
   # replace the identity the fixtures commit with (the real one signs through 1Password).
   cat >"$suite/gitconfig" <<'GITCONFIG'

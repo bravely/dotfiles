@@ -1,0 +1,23 @@
+#!/bin/bash
+# Stand-in for Rex's command-line tool, for jjw-cmd's picker. The calls modelled are the
+# four that open a folder in a new tab right after the current one, answered as real rex
+# answers them:
+#   block inspect -s SESSION BLOCK --json      the block, in window window-here
+#   window new -s SESSION -c DIR --json        the new window, window-new
+#   window move -s SESSION WINDOW --after W    nothing
+#   do session.select session_id=S window_id=W nothing
+# Anything else is an unexpected call.
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  case "$1 $2" in
+    'block inspect') echo '{"block": {"window_id": "window-here"}}' ;;
+    'window new') echo '{"window_id": "window-new"}' ;;
+    'window move' | 'do session.select') ;;
+    *) stub_unexpected "$@" ;;
+  esac
+}
+
+stub_main rex "$@"

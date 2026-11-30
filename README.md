@@ -241,13 +241,14 @@ Each start registers a new environment rather than reusing the last one, so ever
 restart, including the updater's, leaves a grayed-out entry for that repo in the
 Claude app. The live one is the one that isn't grayed out.
 
-`~/.local/bin/jjw-cmd` is a Deno script that makes, lists and removes jj workspaces under
-`~/jj-workspaces`, and `jjw` is the zsh function (`~/.oh-my-zsh/custom/jjw.zsh`) that runs
-it and then `cd`s into a new workspace, which a script can't do for the shell that started it. The
-`deno` it runs on comes from mise. It's adapted from David Crespo's
+`~/.local/bin/jjw-cmd` is a Deno script that makes, lists, removes and picks jj workspaces
+under `~/jj-workspaces`, and `jjw` is the zsh function (`~/.oh-my-zsh/custom/jjw.zsh`) that
+runs it and then `cd`s into a new or picked workspace, which a script can't do for the shell
+that started it. The `deno` it runs on comes from mise. It's adapted from David Crespo's
 [`jjw`](https://github.com/david-crespo/dotfiles/blob/main/bin/jjw.ts).
 
 ```sh
+jjw                                # or jjw cd: pick one from a list
 jjw create [NAME] [-r REVSET]...   # alias: jjw c
 jjw ls
 jjw rm [--discard] NAME-OR-PATH...
@@ -278,6 +279,18 @@ workspace whose folder is already gone has nothing to record, so only `--discard
 The default workspace and the one you run it in are refused, and so is the whole call when
 any argument isn't a workspace. Nothing is removed in those cases. `jjw` passes `rm` through
 to `jjw-cmd` unchanged.
+
+`jjw` alone, or `jjw cd`, shows the `ls` rows as a list, starting on the workspace you're in.
+j, k, the arrow keys and Page Up and Down move. Enter `cd`s into the highlighted workspace,
+and `n` asks for a name (empty for the next number), makes a workspace as `create` does and
+`cd`s into it. `o` opens the highlighted workspace in a new tab of the Rex terminal you're in,
+right after this one. It runs `rex`, which Rex puts on the `PATH` of the terminals it opens,
+and says so when it isn't there. `l` shows `jj log` from the highlighted workspace. `d` removes
+it as `rm` does, after asking, and refuses the default workspace and the one you're in without
+asking. q, Esc and Ctrl+C quit without changing directory. With no terminal on stdin, `jjw-cmd`
+fails with its usage instead of waiting for keys. The list is drawn with Inquirer, an npm package
+that Deno fetches the first time the list opens, so `create`, `ls` and `rm` need no network and no
+cached packages.
 
 `~/.local/bin/claude-worktree-create` and `claude-worktree-remove` are Claude Code's
 `WorktreeCreate` and `WorktreeRemove` hooks, registered in `~/.claude/settings.json`. They run
@@ -382,7 +395,9 @@ bats test/
 The suite takes about a minute on a Mac. It needs `bats-core`, `chezmoi`, `jq`, `jj`,
 `deno` and `age` (bats, chezmoi, jj and age are in the Brewfile) and nothing else. `deno`
 has to be one outside your home folder, such as Homebrew's, because the tests' sandbox
-closes the home folder and so can't run the copy mise installs there. No network, no secrets, no
+closes the home folder and so can't run the copy mise installs there. The network is used
+once, before any test runs, for `deno cache` to fetch the modules `jjw-cmd` imports into
+the throwaway home that every test starts from; no test has it. No secrets, no
 GitHub token. CI runs the same command on `macos-latest` for every pull request and
 every push to `main`. The job is called `ci`, which is the check `gh-repo-profile`
 requires by default.
@@ -390,8 +405,8 @@ requires by default.
 Each script and template is tested the way it is installed. `chezmoi apply` puts the
 scripts in a throwaway home, and the real `plutil`, `jq`, `git` and `chezmoi` run
 against it, and so does `age`, with a throwaway key each test makes for itself.
-`launchctl`, `claude`, `gh`, `brew`, `starship`, `sleep`, `defaults`, `osascript`, `pgrep`
-and `open` are stubs in `test/stubs/`. `launchctl` remembers what is loaded, `gh` answers
+`launchctl`, `claude`, `gh`, `brew`, `starship`, `sleep`, `defaults`, `osascript`, `pgrep`,
+`open` and `rex` are stubs in `test/stubs/`. `launchctl` remembers what is loaded, `gh` answers
 from a route table and records what it was sent, and `defaults` keeps each preferences
 domain in a file.
 
@@ -417,6 +432,11 @@ start it with `load harness`, and call the script by name:
   [[ $(stub gh sent | jq -r '[.rules[].type] | join(" ")') != *required_signatures* ]] || false
 }
 ```
+
+A script that reads keys runs under `on_terminal STEPS CMD...`, which gives it a terminal that
+`/usr/bin/expect` drives with STEPS, such as `expect Workspaces; send j\r`. expect runs outside
+macOS's sandbox, which lets nothing inside it open a terminal, and the command runs inside it
+as usual.
 
 `stub TOOL VERB` configures a stub or reads back what it saw (`calls`, `sent`, `fail`,
 plus the verbs listed at the top of each file in `test/stubs/`). A stub exits 99 on a
