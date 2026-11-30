@@ -10,10 +10,17 @@
 emulate -R zsh
 setopt errexit nounset pipefail
 
-# A hook may start without mise's shims or Homebrew on PATH, and jjw-cmd needs deno, jj
-# and git. Mise and ~/.local/bin go first, so they win; Homebrew only fills in what is missing.
+# A hook may start without Homebrew on PATH, and jjw-cmd needs deno, jj and git, so
+# ~/.local/bin goes first and Homebrew only fills in what is missing. Deno comes from mise when
+# mise has one. Mise's shim reads the mise.toml of the folder it runs in and fails on one that
+# isn't trusted, so the shim runs once, from HOME, to say where its deno is, and that folder
+# goes first instead of the shims. Without a deno from mise, the one on PATH runs.
 typeset -U path
-path=("$HOME/.local/share/mise/shims" "$HOME/.local/bin" $path /opt/homebrew/bin /usr/local/bin)
+path=("$HOME/.local/bin" ${path:#$HOME/.local/share/mise/shims} /opt/homebrew/bin /usr/local/bin)
+if real_deno=$(cd ~ && "$HOME/.local/share/mise/shims/deno" eval --no-config \
+  'console.log(Deno.execPath())' 2>/dev/null); then
+  path=("${real_deno:h}" $path)
+fi
 
 typeset -r PROGRAM=${0:t}
 
@@ -27,5 +34,9 @@ field() { jq -er --arg field $1 '.[$field] | strings | select(. != "")' <<<$inpu
 
 # The workspace starts from trunk(). With no remote default bookmark, jj's trunk() is the
 # empty root commit, so it starts from the checkout's parent commit (git's HEAD) instead.
+# Claude Code allows a / between a name's segments and puts a + in its place in a worktree's
+# folder name, so the hook does too. After --, a name that starts with a dash is still a name.
+# A name that comes again gets the workspace it had, which Claude Code resumes, and one whose
+# path something else holds gets the first free -2, -3 and so on.
 cd -- "$cwd" || exit 1
-exec jjw-cmd create -r 'coalesce(trunk() ~ root(), @-)' "$name"
+exec jjw-cmd create --reuse -r 'coalesce(trunk() ~ root(), @-)' -- "${name//\//+}"

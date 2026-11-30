@@ -249,18 +249,29 @@ that started it. The `deno` it runs on comes from mise. It's adapted from David 
 
 ```sh
 jjw                                # or jjw cd: pick one from a list
-jjw create [NAME] [-r REVSET]...   # alias: jjw c
+jjw create [--reuse] [-r REVSET]... [--] [NAME]   # alias: jjw c
 jjw ls
-jjw rm [--discard] NAME-OR-PATH...
+jjw rm [--discard] [--missing-ok] NAME-OR-PATH...
 ```
 
-The workspace is `~/jj-workspaces/<repo>-NAME`, or `<repo>-N` for the lowest free number N.
-Each `-r` becomes a parent of the new working copy, as in `jj workspace add -r`. A git repo
-with no jj repo is colocated first. The repo's ignored files that its `.worktreeinclude`
-lists are copied in, and `.claude/settings.local.json`, `.claude/notes` and
-`CLAUDE.local.md` are linked to the originals when they exist and are ignored. Run from inside
-another workspace, it names and links relative to the repo's main checkout. `jjw-cmd`
-alone prints the path instead of changing directory.
+The workspace is `~/jj-workspaces/<repo>-NAME`, or `<repo>-N` for the lowest N that no folder
+and no workspace of the repo has, so a number whose folder was deleted by hand stays taken
+until the workspace is removed. A NAME that is taken is refused. With `--reuse`, a NAME whose
+workspace of this repo is already there gets that workspace's path, and one whose path
+anything else holds, such as another repo's workspace or a stray folder, gets the first free
+`-2`, `-3` and so on. After `--`, a NAME may start with a dash. Each `-r` becomes a parent of
+the new working copy, as in `jj workspace add -r`. A git repo with no jj repo is colocated
+first, at its main checkout, which a linked git worktree leads to through git's common dir.
+The repo's ignored files that its `.worktreeinclude` lists are copied in, a symlink as a
+symlink, and `.claude/settings.local.json`, `.claude/notes` and `CLAUDE.local.md` are linked
+to the originals when they exist and are ignored. It takes git to tell which files those are,
+so a jj repo with no git beside it gets none, with a line that says so. Run from inside
+another workspace, it names and links relative to the repo's main checkout. One `create` runs
+at a time in a repo, since jj and git can't make two workspaces at once: the next waits up to
+two minutes for a lock that the kernel drops when its holder exits, however it exits. A
+create that fails partway deletes the folder and forgets the workspace, so the same command
+can run again. `jjw-cmd` alone prints the path instead of changing
+directory.
 
 `jjw ls` prints a row for each of the repo's workspaces, from the default workspace or any
 other: a star on the one you're in, its name, the change id of its working copy and the first
@@ -282,7 +293,10 @@ itself, where every other workspace's `.jj/repo` is a file naming it. The worksp
 in is refused too, and so is one whose folder is still there but isn't a workspace of this
 repo, such as another repo's workspace made at the same path after the folder was deleted. The
 whole call is refused when any argument is one of these or isn't a workspace. Nothing is
-removed in those cases. `jjw` passes `rm` through to `jjw-cmd` unchanged.
+removed in those cases. With `--missing-ok`, an argument that isn't a workspace and has no
+folder is skipped with a note instead, since nothing of it is left. Run outside any jj
+workspace, `rm` acts on the repo whose workspace folder the first argument is. `jjw` passes
+`rm` through to `jjw-cmd` unchanged.
 
 `jjw` alone, or `jjw cd`, shows the `ls` rows as a list, starting on the workspace you're in.
 j, k, the arrow keys and Page Up and Down move. Enter `cd`s into the highlighted workspace,
@@ -303,24 +317,34 @@ instead of a git worktree, so `jj` in a session acts on that session's own worki
 not the main checkout's. Each reads the JSON Claude Code sends on stdin and hands the work to
 `jjw-cmd`:
 
-- **Create** runs `jjw-cmd create` from the session's `cwd` and prints the new workspace's
-  path, the one thing on its stdout, as Claude Code expects. The workspace starts from
+- **Create** runs `jjw-cmd create --reuse` from the session's `cwd` and prints the
+  workspace's path, the one thing on its stdout, as Claude Code expects. A name Claude Code
+  has seen before gets the workspace it had, which Claude Code resumes. A `/` in the name
+  becomes a `+`, as in Claude Code's own worktree folders. The workspace starts from
   `trunk()`. A repo with no remote default bookmark has no trunk, and jj's `trunk()` is then
   the empty root commit, so the workspace starts from the commit the checkout is on (git's
-  `HEAD`) instead. `jjw-cmd` colocates a git-only repo first. A hook turns off Claude Code's
-  own `.worktreeinclude` handling, which `jjw-cmd create` does itself. A jj workspace has no
+  `HEAD`) instead. `jjw-cmd` colocates a git-only repo first, and sessions started at once,
+  as parallel subagents are, take turns. A hook turns off Claude Code's own
+  `.worktreeinclude` handling, which `jjw-cmd create` does itself. A jj workspace has no
   branch, so Claude Code has none to clean up.
-- **Remove** runs `jjw-cmd rm --discard` on the worktree's path, from the main checkout.
-  The desktop app doesn't ask before it archives a jj workspace with edits, and it calls the
-  hook with the edits still on disk, so edits no jj command has recorded are discarded. A
-  worktree from before the hooks were installed is a plain git worktree, and the hook removes
-  it with `git worktree remove --force`, as Claude Code does without a hook.
+- **Remove** runs `jjw-cmd rm --discard` on the worktree's path, from `/`, so `jjw-cmd` finds
+  the repo from the folder's own `.jj` and not from `cwd`, which may be the worktree, another
+  repo, or gone. The desktop app doesn't ask before it archives a jj workspace with edits, and
+  it calls the hook with the edits still on disk, so edits no jj command has recorded are
+  discarded. A worktree from before the hooks were installed is a plain git worktree, and the
+  hook removes it with `git worktree remove --force`, as Claude Code does without a hook. A
+  folder that is already gone leaves only jj's or git's record of it, which the hook drops in
+  the repo it finds from `cwd`, or the nearest folder above it that is still there. With no
+  repo there, it says so on stderr and exits 0, since nothing is left on disk.
 
 Both fail on input without the fields they need, and a failed create fails the session's
-start. They put `~/.local/share/mise/shims` and `~/.local/bin` first on `PATH` and
-Homebrew's `bin` last, because a hook may start without mise's shims, and `jjw-cmd` needs
-`deno`, `jj` and `git` (the hooks themselves need `jq`). To go back to git worktrees, delete
-the two entries from `private_dot_claude/private_settings.json` and apply.
+start. They put `~/.local/bin` first on `PATH` and Homebrew's `bin` last, because a hook may
+start without Homebrew, and `jjw-cmd` needs `deno`, `jj` and `git` (the hooks themselves
+need `jq`). The `deno` comes from mise when mise has one, but not through mise's shim, which
+reads the `mise.toml` of the folder it runs in and fails on one that isn't trusted: the hook
+runs the shim once from `HOME` to ask where its `deno` is, and puts that folder first. To go
+back to git worktrees, delete the two entries from `private_dot_claude/private_settings.json`
+and apply.
 
 ## SoundSource
 

@@ -146,6 +146,67 @@ shop-foo" ]
   [ "$output" = "$HOME/jj-workspaces/shop-4" ]
 }
 
+@test "create with no name skips a number that jj still has a workspace for, its folder gone or not" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create
+  jjw-cmd create
+  rm -rf "$HOME/jj-workspaces/shop-1"
+  mkdir -p "$HOME/jj-workspaces"
+  in_sandbox jj workspace add --name elsewhere "$HOME/jj-workspaces/shop-3"
+  rm -rf "$HOME/jj-workspaces/shop-3"
+  run --separate-stderr jjw-cmd create
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-4" ]
+  [ "$(workspace_names)" = "default
+elsewhere
+shop-1
+shop-2
+shop-4" ]
+}
+
+@test "create --reuse NAME prints the path of this repo's workspace for NAME instead of making another" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create foo
+  put_file "$HOME/jj-workspaces/shop-foo/unsaved.txt" "unsaved work"
+  run --separate-stderr jjw-cmd create --reuse foo
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-foo" ]
+  [ "$(cat "$HOME/jj-workspaces/shop-foo/unsaved.txt")" = "unsaved work" ]
+  [ "$(workspace_names)" = "default
+shop-foo" ]
+}
+
+@test "create --reuse NAME takes the first free -2, -3 when another repo's workspace, a stray folder or a gone one holds the path" {
+  # Two repos whose folders share a name get workspaces at the same paths.
+  colocated_repo work/api
+  colocated_repo oss/api
+  (cd "$HOME/dev/work/api" && jjw-cmd create review && jjw-cmd create gone)
+  rm -rf "$HOME/jj-workspaces/api-gone"
+  mkdir -p "$HOME/jj-workspaces/api-notes" "$HOME/jj-workspaces/api-notes-2"
+  cd "$HOME/dev/oss/api"
+  run --separate-stderr jjw-cmd create --reuse review
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/api-review-2" ]
+  run --separate-stderr jjw-cmd create --reuse notes
+  [ "$output" = "$HOME/jj-workspaces/api-notes-3" ]
+  run --separate-stderr jjw-cmd create --reuse review
+  [ "$output" = "$HOME/jj-workspaces/api-review-2" ]
+  cd "$HOME/dev/work/api"
+  run --separate-stderr jjw-cmd create --reuse gone
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/api-gone-2" ]
+  [ "$(workspace_names)" = "api-gone
+api-gone-2
+api-review
+default" ]
+  [ "$(cd "$HOME/dev/oss/api" && workspace_names)" = "api-notes-3
+api-review-2
+default" ]
+  [ -z "$(ls -A "$HOME/jj-workspaces/api-notes")" ]
+}
+
 @test "create refuses a name with a slash, even when it would land inside another workspace" {
   colocated_repo shop
   cd "$HOME/dev/shop"
@@ -298,6 +359,62 @@ shop-b" ]
   [ ! -e "$HOME/jj-workspaces/shop-foo/config/secrets.json" ]
 }
 
+@test "create makes an ignored symlink that .worktreeinclude lists a symlink again, to a folder or to nothing" {
+  git_repo shop
+  repo=$HOME/dev/shop
+  printf '%s\n' node_modules/ .env >"$repo/.gitignore"
+  printf '%s\n' node_modules/ .env >"$repo/.worktreeinclude"
+  in_sandbox git -C "$repo" add .gitignore .worktreeinclude
+  in_sandbox git -C "$repo" commit -q -m ignore
+  # As pnpm lays out node_modules: a package is a link into .pnpm.
+  put_file "$repo/node_modules/.pnpm/left-pad@1.3.0/node_modules/left-pad/index.js" "module.exports = 1"
+  ln -s .pnpm/left-pad@1.3.0/node_modules/left-pad "$repo/node_modules/left-pad"
+  ln -s ../secrets/shop.env "$repo/.env"
+  (cd "$repo" && in_sandbox jj git init --colocate)
+  cd "$repo"
+  run --separate-stderr jjw-cmd create foo
+  [ "$status" -eq 0 ]
+  workspace=$HOME/jj-workspaces/shop-foo
+  [ "$(readlink "$workspace/node_modules/left-pad")" = .pnpm/left-pad@1.3.0/node_modules/left-pad ]
+  [ "$(cat "$workspace/node_modules/left-pad/index.js")" = "module.exports = 1" ]
+  [ ! -L "$workspace/node_modules/.pnpm/left-pad@1.3.0/node_modules/left-pad/index.js" ]
+  [ "$(readlink "$workspace/.env")" = ../secrets/shop.env ]
+}
+
+@test "create that fails after jj made the workspace leaves no workspace, folder or git worktree, so a retry works" {
+  included_files_repo shop
+  cd "$HOME/dev/shop"
+  chmod 000 "$HOME/dev/shop/config/secrets.json"
+  run --separate-stderr jjw-cmd create foo
+  chmod 644 "$HOME/dev/shop/config/secrets.json"
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  [[ $stderr == *"jjw-cmd: "*"secrets.json"* ]] || false
+  [ ! -e "$HOME/jj-workspaces/shop-foo" ]
+  [ "$(workspace_names)" = default ]
+  [ "$(git_worktrees)" = "$HOME/dev/shop" ]
+  run --separate-stderr jjw-cmd create foo
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-foo" ]
+  [ "$(cat "$HOME/jj-workspaces/shop-foo/config/secrets.json")" = "secret in config/secrets.json" ]
+}
+
+@test "create in a jj repo with no git beside it makes the workspace, and says in one line that it copied nothing" {
+  mkdir -p "$HOME/dev/shop"
+  cd "$HOME/dev/shop"
+  in_sandbox jj git init --no-colocate
+  printf '%s\n' .env >.gitignore
+  printf '%s\n' .env >.worktreeinclude
+  echo SECRET=1 >.env
+  in_sandbox jj commit -m 'ignore and include'
+  run --separate-stderr jjw-cmd create foo
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop-foo" ]
+  [ -d "$HOME/jj-workspaces/shop-foo/.jj" ]
+  [ ! -e "$HOME/jj-workspaces/shop-foo/.env" ]
+  [ "$(grep -c 'worktreeinclude' <<<"$stderr")" -eq 1 ]
+}
+
 @test "create links the agent's local files from the default workspace, and not .helix" {
   local_files_repo shop
   cd "$HOME/dev/shop"
@@ -362,7 +479,7 @@ shop-b" ]
   for arguments in help --help -h; do
     run --separate-stderr jjw-cmd $arguments
     [ "$status" -eq 0 ]
-    [[ $output == "Usage: jjw-cmd create"*"jjw-cmd rm [--discard] <name-or-path>..."* ]] || false
+    [[ $output == "Usage: jjw-cmd create"*"jjw-cmd rm [--discard] [--missing-ok] <name-or-path>..."* ]] || false
     [ -z "$stderr" ]
   done
 }
@@ -373,6 +490,22 @@ shop-b" ]
   run --separate-stderr jjw-cmd c foo
   [ "$status" -eq 0 ]
   [ "$output" = "$HOME/jj-workspaces/shop-foo" ]
+}
+
+@test "create takes the argument after -- as the name, even one that starts with a dash" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  run --separate-stderr jjw-cmd create -- -wip
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop--wip" ]
+  run --separate-stderr jjw-cmd create -r @- -- -r
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/jj-workspaces/shop--r" ]
+  run --separate-stderr jjw-cmd create -- a b
+  [ "$status" -eq 2 ]
+  [ "$(workspace_names)" = "default
+shop--r
+shop--wip" ]
 }
 
 @test "create rejects an unknown option, a second name and a -r with no revset, and makes nothing" {
@@ -714,6 +847,51 @@ shop-a" ]
   done
 }
 
+@test "rm outside any jj workspace acts on the repo of the folder it is given, whatever that repo's workspaces are named" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  in_sandbox jj workspace rename main
+  jjw-cmd create a
+  jjw-cmd create b
+  put_file "$HOME/jj-workspaces/shop-a/unsaved.txt" "unsaved work"
+  mkdir -p "$HOME/elsewhere"
+  cd "$HOME/elsewhere"
+  run --separate-stderr jjw-cmd rm "$HOME/jj-workspaces/shop-a"
+  [ "$status" -eq 0 ]
+  run --separate-stderr jjw-cmd rm --discard "$HOME/jj-workspaces/shop-b"
+  [ "$status" -eq 0 ]
+  cd "$HOME/dev/shop"
+  [ "$(workspace_names)" = main ]
+  [ "$(recorded_content unsaved.txt)" = "unsaved work" ]
+  [ "$(git_worktrees)" = "$HOME/dev/shop" ]
+  for name in a b; do [ ! -e "$HOME/jj-workspaces/shop-$name" ]; done
+}
+
+@test "rm --missing-ok skips, with a line, a target that no workspace is at and no folder is at, and removes the rest" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create a
+  jjw-cmd create b
+  rm -rf "$HOME/jj-workspaces/shop-b"
+  for option in "" --discard; do
+    run --separate-stderr jjw-cmd rm $option --missing-ok shop-a "$HOME/dev/shop"
+    [ "$status" -eq 1 ]
+    run --separate-stderr jjw-cmd rm $option --missing-ok shop-a "$HOME/dev"
+    [ "$status" -eq 1 ]
+    [ "$(workspace_names)" = "default
+shop-a
+shop-b" ]
+  done
+  run --separate-stderr jjw-cmd rm --discard --missing-ok "$HOME/jj-workspaces/shop-nope" nope shop-a shop-b
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(grep -c 'nothing to remove' <<<"$stderr")" -eq 2 ]
+  [ "$(workspace_names)" = default ]
+  [ "$(git_worktrees)" = "$HOME/dev/shop" ]
+  run --separate-stderr jjw-cmd rm --discard --missing-ok shop-a
+  [ "$status" -eq 0 ]
+}
+
 @test "rm and rm --discard both leave no git worktree entry behind" {
   colocated_repo shop
   cd "$HOME/dev/shop"
@@ -817,7 +995,7 @@ $HOME/jj-workspaces/shop-e" ]
     run --separate-stderr jjw-cmd rm $arguments
     [ "$status" -eq 2 ]
     [ -z "$output" ]
-    [[ $stderr == *"Usage: jjw-cmd create"*"jjw-cmd ls"*"jjw-cmd rm [--discard] <name-or-path>..."* ]] || false
+    [[ $stderr == *"Usage: jjw-cmd create"*"jjw-cmd ls"*"jjw-cmd rm [--discard] [--missing-ok] <name-or-path>..."* ]] || false
     [ "$(workspace_names)" = "default
 shop-a" ]
     [ -d "$HOME/jj-workspaces/shop-a" ]
