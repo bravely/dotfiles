@@ -81,6 +81,12 @@ dtsa = ["diff", "--stat", "--from", "fork()"]
 sq = ["util", "exec", "--", "bash", "-c", 'jj squash -f "$1" -t "$1-" -u', "jj sq"]
 # Fold START and everything after it (or up to END) into START: `jj collapse START [END]`.
 collapse = ["util", "exec", "--", "bash", "-c", 'jj squash -f "$1"::"$2" -t "$1"', "jj collapse"]
+# Move every change of mine above trunk onto trunk, after a PR below them in a
+# stack merged. GitHub squash-merges, so a merged change lands as a new commit
+# and its original becomes empty on top of it; --skip-emptied drops those.
+# It moves every workspace's working copy above trunk too, so not while an agent
+# is editing in one of them.
+restack = ["rebase", "-b", "heads(mine() & trunk()..)", "-d", "trunk()", "--skip-emptied"]
 
 [template-aliases]
 # builtin_log_compact, plus the diffstat of this workspace's change when it has one.
