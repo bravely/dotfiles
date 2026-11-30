@@ -129,8 +129,13 @@ In order. Each step depends on the ones before it.
     so none of it is installed into `~/.claude`.
 
 mise's global tool list, `~/.config/mise/config.toml`, is in this repo too, so `chezmoi apply`
-writes it. Run `mise install` afterwards to fetch the runtimes it names. `mise use -g` edits
-the live file, so follow it with `chezmoi re-add ~/.config/mise/config.toml`.
+writes it. On the apply after that file changes, `run_onchange_after_mise-install.sh.tmpl`
+runs `mise install` to fetch the runtimes it names. A failed install fails the apply, and the
+next apply tries again. On a new machine, step 4 has to come before step 5 for this to
+happen; if mise isn't installed, the script skips the install. Every tool is pinned to an
+exact version, so an apply installs something only when this file changes, never because a
+new version came out. To upgrade a tool, change its version here, or run `mise use -g
+TOOL@VERSION` and then `chezmoi re-add ~/.config/mise/config.toml`.
 
 ## Day to day
 

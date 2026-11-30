@@ -1,0 +1,51 @@
+#!/usr/bin/env bats
+#
+# Tests for run_onchange_after_mise-install.sh.tmpl, which runs `mise install` on the
+# apply after ~/.config/mise/config.toml changes, and for the pinned versions in that
+# config. The real chezmoi renders the script from this repo, and it runs against the
+# stubbed mise.
+
+bats_require_minimum_version 1.5.0
+load harness
+
+run_script() {
+  chezmoi_config
+  render run_onchange_after_mise-install.sh.tmpl >"$HOME/run.sh"
+  run in_sandbox sh "$HOME/run.sh"
+}
+
+@test "installs the tools the mise config names" {
+  run_script
+  [ "$status" -eq 0 ]
+  [ "$(stub mise calls)" = install ]
+}
+
+@test "does nothing before mise is installed, so the apply still passes" {
+  hide mise
+  run_script
+  [ "$status" -eq 0 ]
+  [ -z "$(stub mise calls)" ]
+}
+
+@test "fails when mise install fails, so the apply fails and the next apply retries" {
+  stub mise fail install 1 'mise ERROR failed to install core:erlang'
+  run_script
+  [ "$status" -eq 1 ]
+}
+
+@test "carries the mise config's hash, so chezmoi reruns it whenever the config changes" {
+  chezmoi_config
+  config_hash=$(in_sandbox shasum -a 256 "$REPO_ROOT/dot_config/mise/config.toml" | cut -d' ' -f1)
+  run render run_onchange_after_mise-install.sh.tmpl
+  [ "$status" -eq 0 ]
+  [[ $output == *"$config_hash"* ]]
+}
+
+@test "the mise config pins every tool to an exact version, so a new release installs nothing" {
+  run in_sandbox sed -n 's/^[a-z][a-z0-9-]* *= *//p' "$REPO_ROOT/dot_config/mise/config.toml"
+  [ "$status" -eq 0 ]
+  [ -n "$output" ]
+  while IFS= read -r version; do
+    [[ $version =~ ^\"[0-9]+\.[0-9]+ ]] || { echo "not pinned: $version" >&2; return 1; }
+  done <<<"$output"
+}
