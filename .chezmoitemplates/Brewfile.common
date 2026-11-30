@@ -22,6 +22,10 @@ brew "coreutils"
 brew "curl"
 # Process manager for dev and prod
 brew "dekit"
+# Secure runtime for JavaScript and TypeScript
+# Shells and the Claude hooks find mise's deno first on PATH. This one is for
+# whatever can't run a tool from the home folder, like the bats suite's sandbox.
+brew "deno"
 # Diff that understands syntax
 brew "difftastic"
 # View disk space usage and delete unwanted data, fast

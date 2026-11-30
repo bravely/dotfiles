@@ -1,0 +1,17 @@
+#!/bin/sh
+#
+# Install the tools ~/.config/mise/config.toml names. chezmoi runs this after it
+# has written that file, and only on the apply after the file changes, because
+# the hash below changes with it. A failed install fails the apply, and chezmoi
+# then runs this again on the next one.
+#
+# mise config.toml hash: {{ include "dot_config/mise/config.toml" | sha256sum }}
+#
+# mise installs to ~/.local/bin, which the shell running the apply may not have
+# on PATH yet. Before mise is installed this does nothing.
+
+set -eu
+
+PATH=$HOME/.local/bin:$PATH
+command -v mise >/dev/null 2>&1 || exit 0
+mise install

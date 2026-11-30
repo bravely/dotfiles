@@ -1,0 +1,16 @@
+#!/bin/bash
+# Stand-in for mise, for run_onchange_after_mise-install.sh.tmpl. The one call
+# modelled is `mise install`, which succeeds and installs nothing. Anything else
+# is an unexpected call.
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  case "$*" in
+    install) ;;
+    *) stub_unexpected "$@" ;;
+  esac
+}
+
+stub_main mise "$@"
