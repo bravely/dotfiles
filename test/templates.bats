@@ -63,6 +63,27 @@ entries() { grep -hE '^[a-z]+ "' "$@" | sort -u; }
   [ -z "$(comm -12 <(echo "$work_only") <(echo "$rendered"))" ]
 }
 
+@test "Brewfile: a checkout with Claude worktrees in it renders its own lists, not a worktree's" {
+  checkout=$SANDBOX/checkout
+  mkdir -p "$checkout/.claude/worktrees/stale/.chezmoitemplates"
+  cp -R "$REPO_ROOT"/Brewfile.tmpl "$REPO_ROOT"/.chezmoitemplates "$checkout/"
+  echo 'brew "only-in-the-worktree"' >"$checkout/.claude/worktrees/stale/.chezmoitemplates/Brewfile.common"
+  chezmoi_config source="$checkout" machineType=personal
+  run render Brewfile.tmpl
+  [ "$status" -eq 0 ]
+  [ "$(entries <<<"$output")" = "$(entries "$REPO_ROOT"/.chezmoitemplates/Brewfile.common "$REPO_ROOT"/.chezmoitemplates/Brewfile.personal)" ]
+}
+
+@test "Brewfile: chezmoi apply from a checkout with Claude worktrees in it writes its own lists" {
+  checkout=$SANDBOX/checkout
+  mkdir -p "$checkout/.claude/worktrees/stale/.chezmoitemplates"
+  cp -R "$REPO_ROOT"/Brewfile.tmpl "$REPO_ROOT"/.chezmoitemplates "$checkout/"
+  echo 'brew "only-in-the-worktree"' >"$checkout/.claude/worktrees/stale/.chezmoitemplates/Brewfile.common"
+  chezmoi_config source="$checkout" machineType=personal
+  chezmoi_apply "$HOME/Brewfile"
+  [ "$(entries "$HOME/Brewfile")" = "$(entries "$REPO_ROOT"/.chezmoitemplates/Brewfile.common "$REPO_ROOT"/.chezmoitemplates/Brewfile.personal)" ]
+}
+
 @test "gitconfig: git accepts it and it carries the machine's email, for both answers" {
   for machine in work personal; do
     chezmoi_config machineType=$machine email="jake@$machine.test"
