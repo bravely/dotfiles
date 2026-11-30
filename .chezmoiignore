@@ -4,3 +4,6 @@ GLOSSARY.md
 docs
 test
 .secrets.sh
+# The stored SoundSource settings, encrypted, and the recipient they are encrypted to.
+# run_after_soundsource.sh.tmpl reads them; they are never copied into $HOME as files.
+soundsource

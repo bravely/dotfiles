@@ -66,7 +66,21 @@ In order. Each step depends on the ones before it.
    `gpg.ssh.program` at its `op-ssh-sign`, and `.zshrc` points `SSH_AUTH_SOCK` at
    `~/.1password/agent.sock`.
 
-8. **Switch the dotfiles and jake-mode remotes to SSH** now that keys are available, and
+8. **Restore the age key and apply again.** The SoundSource settings in this repo are
+   encrypted with age (see [SoundSource](#soundsource)), so the first apply, which had
+   neither age nor the key, skipped them and said so. `brew bundle` has installed age
+   and `op`, the 1Password CLI; `op` needs the desktop app's CLI integration (Settings
+   → Developer). Pull the key out of 1Password, then apply again:
+
+   ```sh
+   mkdir -p ~/.config/chezmoi && op document get "dotfiles chezmoi age key" --out-file ~/.config/chezmoi/key.txt
+   chezmoi apply
+   ```
+
+   `op document get` writes the file with mode 600, so no `chmod` is needed. The second
+   apply decrypts the settings and merges them into SoundSource.
+
+9. **Switch the dotfiles and jake-mode remotes to SSH** now that keys are available, and
    log in to `gh` over SSH:
 
    ```sh
@@ -78,13 +92,13 @@ In order. Each step depends on the ones before it.
    From then on, every `chezmoi apply` keeps gh's `git_protocol` on SSH
    (`run_after_gh-git-protocol.sh`).
 
-9. **Grant permissions** when macOS asks: Karabiner-Elements needs Input Monitoring
-   and its driver extension approved under Privacy & Security.
+10. **Grant permissions** when macOS asks: Karabiner-Elements needs Input Monitoring
+    and its driver extension approved under Privacy & Security.
 
-10. **Open a new terminal** so the rendered `.zshrc` loads, then run `chezmoi diff`. It
+11. **Open a new terminal** so the rendered `.zshrc` loads, then run `chezmoi diff`. It
     should print nothing.
 
-11. **Install Claude Code and let it fetch its plugins.** chezmoi has already written
+12. **Install Claude Code and let it fetch its plugins.** chezmoi has already written
     `~/.claude/settings.json`, which declares the plugins every machine gets. Claude Code
     installs them in the background during its first session, so launch it once, quit,
     and check:
@@ -280,8 +294,8 @@ not the main checkout's. Each reads the JSON Claude Code sends on stdin and hand
   own `.worktreeinclude` handling, which `jjw-cmd create` does itself. A jj workspace has no
   branch, so Claude Code has none to clean up.
 - **Remove** runs `jjw-cmd rm --discard` on the worktree's path, from the main checkout.
-  When the worktree has edits, the desktop app asks before it archives, then calls the hook
-  with the edits still on disk, so they are discarded, as they are with a git worktree. A
+  The desktop app doesn't ask before it archives a jj workspace with edits, and it calls the
+  hook with the edits still on disk, so edits no jj command has recorded are discarded. A
   worktree from before the hooks were installed is a plain git worktree, and the hook removes
   it with `git worktree remove --force`, as Claude Code does without a hook.
 
@@ -291,35 +305,106 @@ Homebrew's `bin` last, because a hook may start without mise's shims, and `jjw-c
 `deno`, `jj` and `git` (the hooks themselves need `jq`). To go back to git worktrees, delete
 the two entries from `private_dot_claude/private_settings.json` and apply.
 
+## SoundSource
+
+[SoundSource](https://rogueamoeba.com/soundsource/) has no export feature, so its settings
+travel as copies of the preference files it keeps, in `soundsource/` here. The repo is
+public and those files carry device serial numbers and Bluetooth and AirPlay addresses,
+so every copy is encrypted with [age](https://age-encryption.org) and only the
+ciphertext is committed: `soundsource/*.plist.age`, plus `soundsource/recipient.txt`,
+the public key they are encrypted to. The private key is the 1Password document
+"dotfiles chezmoi age key", kept at `~/.config/chezmoi/key.txt`. (chezmoi has its own age
+support; this doesn't use it, so chezmoi's config stays as `chezmoi init` writes it.)
+chezmoi doesn't deploy the folder. `run_after_soundsource.sh.tmpl` decrypts and merges it
+into the live settings on an apply.
+
+What's synced:
+
+- **Main preferences**, from an allowlist of keys in `soundsource-export`: device groups,
+  hotkeys, latency mode, menu bar icon, input and output priorities, audio exclusions and
+  the update preferences.
+- **Device overrides**, whole: nicknames, icons, maximum volumes, sort priority.
+- **Presets**: the Quick Configs and the EQ presets.
+
+What isn't: the license key, which must never enter this repo, even encrypted, so enter it
+once per Mac. Window frames, launch counts, update-check times, version stamps and the
+Bluetooth devices seen stay out because they belong to one Mac. `Models.v2.plist` and
+`hpeq_profiles/` aren't touched.
+
+After changing settings on this Mac, refresh the copies and commit:
+
+```sh
+soundsource-export
+chezmoi git -- status soundsource/
+```
+
+It needs `age` and `~/.config/chezmoi/key.txt`. It builds the plaintext in a private
+temporary folder that it removes on the way out, never in the repo. age's output differs on
+every run, so a copy whose settings haven't changed is left byte for byte as it was, and
+the commit holds only the ones that changed. A diff of ciphertext says nothing about what
+changed; to read a stored copy:
+
+```sh
+age -d -i ~/.config/chezmoi/key.txt soundsource/com.rogueamoeba.device-overrides.plist.age | less
+```
+
+To change the key, put the new key at `~/.config/chezmoi/key.txt` first, write its public
+half to `soundsource/recipient.txt` (`age-keygen -y ~/.config/chezmoi/key.txt`), then run
+`soundsource-export`: it seals every copy to the new recipient. Copies sealed to the old
+one stay in git history, readable with the old key.
+
+`run_after_soundsource.sh.tmpl` runs on every apply and decides for itself, because chezmoi
+would not run a changed-only script again after the key arrives. With no `age` or no key it
+prints one line saying the settings were skipped and changes nothing, so a new Mac's first
+apply passes; apply again once both are there (step 8 above). Otherwise it applies the
+stored copies once per change: `~/.local/state/soundsource/applied` holds the hash of the
+copies last applied, written only after everything worked, so a failed apply is tried
+again and an unchanged repo leaves SoundSource alone. `soundsource-export` writes it too,
+since the Mac that exported already has those settings: its next apply leaves SoundSource,
+and anything changed there since, alone. Delete that file to merge the stored settings
+again.
+
+An apply merges, it doesn't replace. Each stored key overwrites the same key in the live
+settings, and every other live key stays, so the license key and any device the repo
+doesn't list survive. The presets file is the exception: it is replaced whole. If
+SoundSource is running, the script quits it first (macOS may ask whether the terminal can
+control SoundSource), because a running SoundSource would write its own settings back
+over the merge, and starts it again afterwards, even when the apply fails after asking
+it to quit. On a new Mac the settings arrive with the second apply (step 8); if you haven't
+opened SoundSource by then, it first launches with them in place.
+
 ## Tests
 
 ```sh
 bats test/
 ```
 
-The suite takes about a minute on a Mac. It needs `bats-core`, `chezmoi`, `jq`, `jj` and
-`deno` (bats, chezmoi and jj are in the Brewfile) and nothing else. `deno` has to be one
-outside your home folder, such as Homebrew's, because the tests' sandbox closes the home
-folder and so can't run the copy mise installs there. No network, no secrets, no
+The suite takes about a minute on a Mac. It needs `bats-core`, `chezmoi`, `jq`, `jj`,
+`deno` and `age` (bats, chezmoi, jj and age are in the Brewfile) and nothing else. `deno`
+has to be one outside your home folder, such as Homebrew's, because the tests' sandbox
+closes the home folder and so can't run the copy mise installs there. No network, no secrets, no
 GitHub token. CI runs the same command on `macos-latest` for every pull request and
 every push to `main`. The job is called `ci`, which is the check `gh-repo-profile`
 requires by default.
 
 Each script and template is tested the way it is installed. `chezmoi apply` puts the
 scripts in a throwaway home, and the real `plutil`, `jq`, `git` and `chezmoi` run
-against it. `launchctl`, `claude`, `gh`, `brew`, `starship` and `sleep` are stubs in
-`test/stubs/`. `launchctl` remembers what is loaded, and `gh` answers from a route
-table and records what it was sent.
+against it, and so does `age`, with a throwaway key each test makes for itself.
+`launchctl`, `claude`, `gh`, `brew`, `starship`, `sleep`, `defaults`, `osascript`, `pgrep`
+and `open` are stubs in `test/stubs/`. `launchctl` remembers what is loaded, `gh` answers
+from a route table and records what it was sent, and `defaults` keeps each preferences
+domain in a file.
 
 No test can touch this Mac. Every command a test runs gets an empty environment, a
 home inside the test's own temporary directory, and a `PATH` that lists only the real
 tools in `test/harness.bash` and the stubs. On top of that, macOS's sandbox refuses it
 any write outside that directory, any access to your real home (the repo under test
-excepted), the network, and the real `launchctl`. The live LaunchAgents,
-`~/.claude.json` and your GitHub settings are out of reach by construction. One
-allowance: chezmoi stats every entry of its source, so a file the repo links to
-elsewhere in your home, as a jj workspace links `.claude/settings.local.json` to the
-main checkout's, can be stat'ed. It still can't be read.
+excepted), the network, and the real `launchctl`, `defaults`, `osascript` and `open`.
+The live LaunchAgents, `~/.claude.json`, SoundSource's preferences and your GitHub
+settings are out of reach by construction. One allowance: chezmoi stats every entry of
+its source, so a file the repo links to elsewhere in your home, as a jj workspace links
+`.claude/settings.local.json` to the main checkout's, can be stat'ed. It still can't be
+read.
 `test/isolation.bats` tests those promises. If it fails, trust no other result.
 
 To test a new script, add `test/<name>.bats` (`test/repo.bats` fails until you do),

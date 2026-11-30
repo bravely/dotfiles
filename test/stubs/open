@@ -1,0 +1,13 @@
+#!/bin/bash
+# Stand-in for open. The one call modelled starts an app by name, `open -a NAME`: the
+# app is running from then on, as pgrep sees it. The real one would launch the real app.
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  [ $# -eq 2 ] && [ "$1" = -a ] || stub_unexpected "$@"
+  STUB_CTL=1 "$STUB_HOME/pgrep" start "$2"
+}
+
+stub_main open "$@"
