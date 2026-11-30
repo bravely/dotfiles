@@ -36,7 +36,9 @@ done
 hash=$(for copy in $copies; do cat "$stored/$copy.age"; done | shasum -a 256 | cut -d ' ' -f 1)
 [ ! -f "$state/applied" ] || [ "$(cat "$state/applied")" != "$hash" ] || exit 0
 
-# Set once SoundSource has been quit, so it is started again however this ends.
+# Set once SoundSource has been asked to quit, so it is started again however this
+# ends: it may be on its way out even when the request errors or the wait runs out, and
+# for an app still running, open only brings it forward.
 relaunch=
 # The file being written (the presets copy, then the marker), until it is renamed
 # into place.
@@ -85,6 +87,7 @@ merge() {
 # A running SoundSource rewrites its own settings as it runs and when it quits, which
 # would undo the merge, so it is quit first and started again at the end.
 if pgrep -x SoundSource >/dev/null 2>&1; then
+  relaunch=1
   osascript -e 'tell application "SoundSource" to quit' ||
     { echo "soundsource: could not ask SoundSource to quit" >&2; exit 1; }
   waited=0
@@ -93,7 +96,6 @@ if pgrep -x SoundSource >/dev/null 2>&1; then
     sleep 0.5
     waited=$((waited + 1))
   done
-  relaunch=1
 fi
 
 merge com.rogueamoeba.soundsource

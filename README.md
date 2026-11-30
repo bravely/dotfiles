@@ -313,15 +313,18 @@ prints one line saying the settings were skipped and changes nothing, so a new M
 apply passes; apply again once both are there (step 8 above). Otherwise it applies the
 stored copies once per change: `~/.local/state/soundsource/applied` holds the hash of the
 copies last applied, written only after everything worked, so a failed apply is tried
-again and an unchanged repo leaves SoundSource alone. Delete that file to merge the stored
-settings again.
+again and an unchanged repo leaves SoundSource alone. `soundsource-export` writes it too,
+since the Mac that exported already has those settings: its next apply leaves SoundSource,
+and anything changed there since, alone. Delete that file to merge the stored settings
+again.
 
 An apply merges, it doesn't replace. Each stored key overwrites the same key in the live
 settings, and every other live key stays, so the license key and any device the repo
 doesn't list survive. The presets file is the exception: it is replaced whole. If
 SoundSource is running, the script quits it first (macOS may ask whether the terminal can
 control SoundSource), because a running SoundSource would write its own settings back
-over the merge, and starts it again afterwards. On a new Mac the settings arrive with the
+over the merge, and starts it again afterwards, even when the apply fails after asking
+it to quit. On a new Mac the settings arrive with the
 second apply (step 8); if you haven't opened SoundSource by then, it first launches with
 them in place.
 

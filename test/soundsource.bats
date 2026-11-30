@@ -203,7 +203,9 @@ Presets.v2.plist" ]
   [ -z "$(stub pgrep running)" ]
 }
 
-@test "a SoundSource that will not quit fails the apply, with its settings untouched and no second launch" {
+@test "a SoundSource that has not quit when the wait ends fails the apply, with its settings untouched, and is opened again" {
+  # It may still be on its way out, having been asked to quit, so the apply opens it
+  # again rather than leave it quit: for an app still running, open only brings it forward.
   stored $MAIN '<key>latencyMode</key><string>low</string>'
   live $MAIN '<key>latencyMode</key><string>high</string>'
   stub pgrep start SoundSource
@@ -212,7 +214,22 @@ Presets.v2.plist" ]
   [ "$status" -ne 0 ]
   [[ $output == *"SoundSource did not quit"* ]] || false
   [ "$(domain $MAIN)" = '{"latencyMode":"high"}' ]
-  [ -z "$(stub open calls)" ]
+  [ "$(stub open calls)" = "-a SoundSource" ]
+  [ "$(stub pgrep running)" = SoundSource ]
+  [ ! -e "$MARKER" ]
+}
+
+@test "SoundSource is opened again when asking it to quit reports an error, since it may have quit anyway" {
+  stored $MAIN '<key>latencyMode</key><string>low</string>'
+  live $MAIN '<key>latencyMode</key><string>high</string>'
+  stub pgrep start SoundSource
+  stub osascript fail -e 1 'execution error: SoundSource got an error: Connection is invalid. (-609)'
+  apply
+  [ "$status" -ne 0 ]
+  [[ $output == *"could not ask SoundSource to quit"* ]] || false
+  [ "$(domain $MAIN)" = '{"latencyMode":"high"}' ]
+  [ "$(stub open calls)" = "-a SoundSource" ]
+  [ "$(stub pgrep running)" = SoundSource ]
   [ ! -e "$MARKER" ]
 }
 
@@ -313,6 +330,21 @@ Presets.v2.plist" ]
   [ -z "$(stub osascript calls)" ]
   [ -z "$(stub open calls)" ]
   [ "$(stub pgrep running)" = SoundSource ]
+}
+
+@test "the Mac that exported leaves SoundSource and its newer settings alone on its next apply" {
+  in_sandbox age-keygen -y "$KEY" >"$SRC/soundsource/recipient.txt"
+  live $MAIN '<key>latencyMode</key><string>low</string>'
+  live_presets '<array/>'
+  stub pgrep start SoundSource
+  run soundsource-export
+  [ "$status" -eq 0 ]
+  live $MAIN '<key>latencyMode</key><string>high</string>'
+  apply
+  [ "$status" -eq 0 ]
+  [ "$(domain $MAIN)" = '{"latencyMode":"high"}' ]
+  [ -z "$(stub osascript calls)" ]
+  [ -z "$(stub open calls)" ]
 }
 
 @test "a new export is applied by the next apply, whichever copy changed" {

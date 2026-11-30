@@ -138,5 +138,14 @@ seal Presets.v2.plist
 # All three are sealed before any is moved, so a failure above leaves every stored
 # copy as it was.
 set -- "$stage"/*.age
-[ -e "$1" ] || exit 0
-mv "$@" "$dest/"
+[ ! -e "$1" ] || mv "$@" "$dest/"
+
+# This Mac's settings are the stored ones now, so its next apply has nothing to do:
+# record them as applied, the way run_after_soundsource.sh does after a merge, or that
+# apply would quit SoundSource and put back what was exported over anything changed since.
+state="$HOME/.local/state/soundsource"
+mkdir -p "$state"
+for copy in "$main_domain.plist" "$devices_domain.plist" Presets.v2.plist; do
+  cat "$dest/$copy.age"
+done | shasum -a 256 | cut -d ' ' -f 1 >"$stage/applied"
+mv -f "$stage/applied" "$state/applied"
