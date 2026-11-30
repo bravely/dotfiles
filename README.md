@@ -279,6 +279,32 @@ The default workspace and the one you run it in are refused, and so is the whole
 any argument isn't a workspace. Nothing is removed in those cases. `jjw` passes `rm` through
 to `jjw-cmd` unchanged.
 
+`~/.local/bin/claude-worktree-create` and `claude-worktree-remove` are Claude Code's
+`WorktreeCreate` and `WorktreeRemove` hooks, registered in `~/.claude/settings.json`. They run
+every worktree session (the desktop app, `--worktree`, subagent isolation) in a jj workspace
+instead of a git worktree, so `jj` in a session acts on that session's own working copy and
+not the main checkout's. Each reads the JSON Claude Code sends on stdin and hands the work to
+`jjw-cmd`:
+
+- **Create** runs `jjw-cmd create` from the session's `cwd` and prints the new workspace's
+  path, the one thing on its stdout, as Claude Code expects. The workspace starts from
+  `trunk()`. A repo with no remote default bookmark has no trunk, and jj's `trunk()` is then
+  the empty root commit, so the workspace starts from the commit the checkout is on (git's
+  `HEAD`) instead. `jjw-cmd` colocates a git-only repo first. A hook turns off Claude Code's
+  own `.worktreeinclude` handling, which `jjw-cmd create` does itself. A jj workspace has no
+  branch, so Claude Code has none to clean up.
+- **Remove** runs `jjw-cmd rm --discard` on the worktree's path, from the main checkout.
+  The desktop app doesn't ask before it archives a jj workspace with edits, and it calls the
+  hook with the edits still on disk, so edits no jj command has recorded are discarded. A
+  worktree from before the hooks were installed is a plain git worktree, and the hook removes
+  it with `git worktree remove --force`, as Claude Code does without a hook.
+
+Both fail on input without the fields they need, and a failed create fails the session's
+start. They put `~/.local/share/mise/shims` and `~/.local/bin` first on `PATH` and
+Homebrew's `bin` last, because a hook may start without mise's shims, and `jjw-cmd` needs
+`deno`, `jj` and `git` (the hooks themselves need `jq`). To go back to git worktrees, delete
+the two entries from `private_dot_claude/private_settings.json` and apply.
+
 ## SoundSource
 
 [SoundSource](https://rogueamoeba.com/soundsource/) has no export feature, so its settings
