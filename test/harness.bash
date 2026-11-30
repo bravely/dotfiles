@@ -202,9 +202,27 @@ stub() {
 # looks by default, ~/.local/share/chezmoi, as on a real machine. Nothing in the
 # tests passes --source, so every chezmoi call, and every script that asks chezmoi
 # where the source is, agrees.
+#
+# A DIR with a .claude directory is used through a copy without it. Claude Code keeps
+# its worktrees at .claude/worktrees/, each a full checkout with its own
+# .chezmoitemplates. `chezmoi apply` skips dot directories, but `chezmoi
+# execute-template` collects every .chezmoitemplates under the source, dot
+# directories included and .chezmoiignore unread, so a worktree's stale
+# Brewfile.common would win. The copy also leaves out .git and .jj, which chezmoi
+# never reads either. It is a copy, not links, because chezmoi does not descend into
+# a symlinked directory in its source.
 chezmoi_source() {
+  local source=${1:-$REPO_ROOT} entry
+  if [ -d "$source/.claude" ]; then
+    rm -rf "$SANDBOX/chezmoi-source" && mkdir -p "$SANDBOX/chezmoi-source"
+    for entry in "$source"/* "$source"/.[!.]*; do
+      case ${entry##*/} in .claude|.git|.jj|'*'|'.[!.]*') continue ;; esac
+      cp -R "$entry" "$SANDBOX/chezmoi-source/"
+    done
+    source=$SANDBOX/chezmoi-source
+  fi
   mkdir -p "$HOME/.local/share"
-  ln -sfn "${1:-$REPO_ROOT}" "$HOME/.local/share/chezmoi"
+  ln -sfn "$source" "$HOME/.local/share/chezmoi"
 }
 
 # chezmoi_config [source=DIR] [email=ADDRESS] [machineType=work|personal]
