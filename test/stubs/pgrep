@@ -1,0 +1,43 @@
+#!/bin/bash
+# Stand-in for pgrep, for the scripts that ask whether an app is running. The one call
+# modelled is `pgrep -x NAME`: it prints a pid and exits 0 when a process by exactly
+# that name is running, and exits 1 with nothing printed when none is. The real pgrep
+# would answer for the real machine's processes. Nothing is running until a test says so.
+#
+# osascript (asked to quit an app) and open (asked to start one) change what is
+# running through this stub's own verbs, so the three agree.
+#
+# Verbs for tests:
+#   start NAME...   these processes are running from now on
+#   stop NAME...    these are not
+#   running         the names running now, one per line
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  [ $# -eq 2 ] && [ "$1" = -x ] || stub_unexpected "$@"
+  grep -qxF -- "$2" "$STUB_DIR/running" 2>/dev/null || return 1
+  echo 4242
+}
+
+ctl() {
+  local name
+  case $1 in
+    start)
+      shift
+      for name in "$@"; do
+        grep -qxF -- "$name" "$STUB_DIR/running" 2>/dev/null || echo "$name" >>"$STUB_DIR/running"
+      done ;;
+    stop)
+      shift
+      for name in "$@"; do
+        grep -vxF -- "$name" "$STUB_DIR/running" >"$STUB_DIR/running.new" 2>/dev/null || true
+        mv "$STUB_DIR/running.new" "$STUB_DIR/running"
+      done ;;
+    running) cat "$STUB_DIR/running" 2>/dev/null || true ;;
+    *) echo "stub pgrep: unknown verb: $1" >&2; return 2 ;;
+  esac
+}
+
+stub_main pgrep "$@"
