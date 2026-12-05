@@ -63,12 +63,11 @@ secure_enclave_key() {
   # -K writes a handle for every key the Secure Enclave holds, so it runs somewhere
   # empty and only this key's handle moves into ~/.ssh. It asks for a PIN at the
   # terminal, and these keys have none: an askpass that prints nothing answers it.
-  local scratch
+  # finish_add removes the directory, whether or not this got as far as the mv.
   scratch=$(mktemp -d "${TMPDIR:-/tmp}/machine-key.XXXXXX")
   (cd "$scratch" && SSH_ASKPASS=/usr/bin/true SSH_ASKPASS_REQUIRE=force \
     ssh-keygen -w "$PROVIDER" -K -N '' </dev/null >/dev/null)
   mv "$scratch/id_ecdsa_sk_rk_$1" "$scratch/id_ecdsa_sk_rk_$1.pub" "$HOME/.ssh/"
-  rm -rf "$scratch"
 }
 
 # valid_to LABEL: the date sc_auth gives the Secure Enclave key LABEL, as YYYY-MM-DD.
@@ -98,6 +97,10 @@ delete_github_keys() {
 # $HOME, a public key registered on GitHub, a 1Password item's ID. add_finished is true once the entry is
 # written, after which nothing is taken back.
 made_label='' made_key_file='' registered_key='' made_item='' add_finished=false
+
+# secure_enclave_key's working directory, which holds a handle for every key in the
+# Secure Enclave.
+scratch=''
 
 # Takes back what a failed add made, so a rerun starts clean. Each step runs whether
 # or not the one before it worked, and says so when it can't.
@@ -134,6 +137,7 @@ undo_add() {
 finish_add() {
   set +e
   [ "$add_finished" = true ] || undo_add
+  [ -z "$scratch" ] || rm -rf "$scratch"
   drop_admin_scopes
 }
 
