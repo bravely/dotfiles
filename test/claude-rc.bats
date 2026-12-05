@@ -134,19 +134,6 @@ plist_field() { plutil -extract "$2" raw -o - "$1"; }
   [ "$(plutil -extract ProgramArguments json -o - "$(agents)/$(label_for dotfiles).plist" | jq -r '.[0]')" = "$HOME/.local/bin/claude" ]
 }
 
-@test "the updater gets a PATH with Homebrew on it, since launchd's default has none" {
-  serve dotfiles >/dev/null
-  [[ $(plist_field "$(agents)/$UPDATER.plist" EnvironmentVariables.PATH) == *:/opt/homebrew/bin:* ]] || false
-}
-
-@test "a plain checkout is served as itself" {
-  repo=$(git_repo dev/dotfiles)
-  trust "$repo"
-  run claude-rc ensure "$repo"
-  [ "$status" -eq 0 ]
-  [ "$(plist_field "$(agents)/$(label_for dotfiles).plist" WorkingDirectory)" = "$repo" ]
-}
-
 @test "ensure with no directory serves the one it is run in" {
   repo=$(git_repo dev/dotfiles)
   trust "$repo"
@@ -251,17 +238,19 @@ nothing_installed() {
   nothing_installed
 }
 
-@test "ensure installs the server's agent, loads it, and says where the log is" {
+@test "the first ensure installs and loads the server's agent and the updater, and says so and where the log is" {
   repo=$(git_repo dev/dotfiles)
   trust "$repo"
   run claude-rc ensure "$repo"
   [ "$status" -eq 0 ]
   [[ $output == *"claude-rc: $repo: started. Log: $HOME/Library/Logs/claude-rc-dev-dotfiles.log"* ]] || false
+  [[ $output == *"claude-rc: updater installed; it restarts servers when claude updates"* ]] || false
   [[ $(stub launchctl loaded-labels) == *"$(label_for dotfiles)"* ]] || false
+  [[ $(stub launchctl loaded-labels) == *"$UPDATER"* ]] || false
   [ -f "$(agents)/$(label_for dotfiles).plist" ]
 }
 
-@test "the agent runs claude remote-control in the repo, per-session worktrees, auto permissions" {
+@test "the agent runs claude remote-control in the repo, per-session worktrees, auto permissions, from login, restarted if it dies, logging to ~/Library/Logs/claude-rc-<slug>.log" {
   repo=$(serve dotfiles)
   plist=$(agents)/$(label_for dotfiles).plist
   run plutil -lint -s "$plist"
@@ -270,18 +259,17 @@ nothing_installed() {
   [ "$(plist_field "$plist" WorkingDirectory)" = "$repo" ]
   [ "$(plutil -extract ProgramArguments json -o - "$plist" | jq -r 'join(" ")')" = \
     "$HOME/.local/bin/claude remote-control --spawn=worktree --permission-mode auto --no-create-session-in-dir --name dotfiles" ]
-}
-
-@test "the agent starts at login and is restarted if it dies" {
-  serve dotfiles >/dev/null
-  plist=$(agents)/$(label_for dotfiles).plist
   [ "$(plist_field "$plist" RunAtLoad)" = true ]
   [ "$(plist_field "$plist" KeepAlive)" = true ]
+  [ "$(plist_field "$plist" StandardOutPath)" = "$HOME/Library/Logs/claude-rc-dev-dotfiles.log" ]
 }
 
-@test "the agent's log is ~/Library/Logs/claude-rc-<slug>.log" {
+@test "the updater runs restart --all whenever the claude binary changes, with Homebrew on its PATH, since launchd's default has none" {
   serve dotfiles >/dev/null
-  [ "$(plist_field "$(agents)/$(label_for dotfiles).plist" StandardOutPath)" = "$HOME/Library/Logs/claude-rc-dev-dotfiles.log" ]
+  plist=$(agents)/$UPDATER.plist
+  [ "$(plutil -extract ProgramArguments json -o - "$plist" | jq -r 'join(" ")')" = "$HOME/.local/bin/claude-rc restart --all" ]
+  [ "$(plutil -extract WatchPaths json -o - "$plist" | jq -r '.[]')" = "$HOME/.local/bin/claude" ]
+  [[ $(plist_field "$plist" EnvironmentVariables.PATH) == *:/opt/homebrew/bin:* ]] || false
 }
 
 @test "paths with & < > are escaped in the agent, and read back unchanged" {
@@ -294,21 +282,6 @@ nothing_installed() {
   [ "$status" -eq 0 ]
   [ "$(plist_field "$plist" WorkingDirectory)" = "$repo" ]
   [ "$(plutil -extract ProgramArguments json -o - "$plist" | jq -r '.[-1]')" = 'a&b<c>' ]
-}
-
-@test "the first ensure also installs and loads the updater, and says so" {
-  repo=$(git_repo dev/dotfiles)
-  trust "$repo"
-  run claude-rc ensure "$repo"
-  [[ $output == *"claude-rc: updater installed; it restarts servers when claude updates"* ]] || false
-  [[ $(stub launchctl loaded-labels) == *"$UPDATER"* ]] || false
-}
-
-@test "the updater runs restart --all whenever the claude binary changes" {
-  serve dotfiles >/dev/null
-  plist=$(agents)/$UPDATER.plist
-  [ "$(plutil -extract ProgramArguments json -o - "$plist" | jq -r 'join(" ")')" = "$HOME/.local/bin/claude-rc restart --all" ]
-  [ "$(plutil -extract WatchPaths json -o - "$plist" | jq -r '.[]')" = "$HOME/.local/bin/claude" ]
 }
 
 @test "the label is the path under HOME with slashes and spaces turned into dashes" {
@@ -446,20 +419,20 @@ bootout $DOMAIN/$(label_for dotfiles)" ]
   [ "$output" = "claude-rc: no servers installed" ]
 }
 
-@test "status shows a running server's pid and a loaded updater" {
+@test "status shows a running server's pid and a loaded updater, a loaded server that is not running, and a failing one's last exit code and log" {
   repo=$(serve dotfiles)
   stub launchctl loaded "$(label_for dotfiles)" pid=777
   run claude-rc status
   [ "$status" -eq 0 ]
   [ "$output" = "$repo: running (pid 777)
 updater: loaded" ]
-}
-
-@test "status shows a server that is loaded but not running" {
-  repo=$(serve dotfiles)
   stub launchctl loaded "$(label_for dotfiles)"
   run claude-rc status
   [[ $output == "$repo: loaded, not running"* ]] || false
+  stub launchctl loaded "$(label_for dotfiles)" exit=78
+  run claude-rc status
+  [ "$status" -eq 0 ]
+  [[ $output == "$repo: loaded, not running; last exit 78, see $HOME/Library/Logs/claude-rc-dev-dotfiles.log"* ]] || false
 }
 
 @test "status shows a server that is installed but not loaded" {
@@ -468,14 +441,6 @@ updater: loaded" ]
   run claude-rc status
   [ "$status" -eq 0 ]
   [[ $output == "$repo: not loaded (run: claude-rc ensure in the repo)"* ]] || false
-}
-
-@test "status shows the last exit code and the log for a failing server" {
-  repo=$(serve dotfiles)
-  stub launchctl loaded "$(label_for dotfiles)" exit=78
-  run claude-rc status
-  [ "$status" -eq 0 ]
-  [[ $output == "$repo: loaded, not running; last exit 78, see $HOME/Library/Logs/claude-rc-dev-dotfiles.log"* ]] || false
 }
 
 @test "status flags a server whose directory is gone and says how to remove it" {
@@ -551,13 +516,16 @@ updater: loaded" ]
   [[ $output == *"has no server (run: claude-rc ensure)"* ]] || false
 }
 
-@test "remove unloads the server and deletes its agent" {
+@test "remove unloads the server and deletes its agent, and removing the last server removes the updater too" {
   repo=$(serve dotfiles)
   run claude-rc remove "$repo"
   [ "$status" -eq 0 ]
   [[ $output == *"claude-rc: $repo: removed"* ]] || false
   [ ! -e "$(agents)/$(label_for dotfiles).plist" ]
   [[ $(stub launchctl loaded-labels) != *"$(label_for dotfiles)"* ]] || false
+  [[ $output == *"claude-rc: removed the updater"* ]] || false
+  [ ! -e "$(agents)/$UPDATER.plist" ]
+  [ -z "$(stub launchctl loaded-labels)" ]
 }
 
 @test "remove works on a repo that has since been deleted" {
@@ -574,14 +542,6 @@ updater: loaded" ]
   run claude-rc remove "$repo"
   [ "$status" -eq 0 ]
   [ "$output" = "claude-rc: $repo: no server installed" ]
-}
-
-@test "removing the last server removes the updater too" {
-  repo=$(serve dotfiles)
-  run claude-rc remove "$repo"
-  [[ $output == *"claude-rc: removed the updater"* ]] || false
-  [ ! -e "$(agents)/$UPDATER.plist" ]
-  [ -z "$(stub launchctl loaded-labels)" ]
 }
 
 @test "removing one of several servers keeps the updater" {
