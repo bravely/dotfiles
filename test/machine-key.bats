@@ -245,6 +245,15 @@ api -X DELETE user/ssh_signing_keys/401" ]
   [[ $output == *"couldn't delete github-$ENTRY from the Secure Enclave"* ]] || false
 }
 
+@test "add on a Mac: fails, recording nothing, when it can't read its key's date from sc_auth" {
+  stub sc_auth fail list-ctk-identities 1 'sc_auth: error'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"the Secure Enclave has no key labelled github-$ENTRY"* ]] || false
+  ! stub op calls | grep -q 'item create' || false
+  [ "$(active_key)" = '{}' ]
+}
+
 @test "add: refuses a machine that already has an unrevoked key, and touches nothing" {
   with_entry "$HOST-2026-11-01" "$HOST" "sk-ecdsa-sha2-nistp256@openssh.com AAAAold"
   run machine-key add
