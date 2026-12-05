@@ -125,6 +125,31 @@ $workspace" ]
   [[ $stderr == "claude-worktree-remove: "*"$workspace"* ]] || false
 }
 
+@test "a workspace whose folder is gone is forgotten when cwd is a symlink to a folder in the repo" {
+  colocated_repo shop
+  mkdir "$HOME/dev/shop/pkg"
+  ln -s "$HOME/dev/shop/pkg" "$HOME/pkg-link"
+  (cd "$HOME/dev/shop" && jjw-cmd create readme-notes-d018f2)
+  workspace="$HOME/jj-workspaces/shop-readme-notes-d018f2"
+  rm -rf "$workspace"
+  run --separate-stderr claude-worktree-remove <<<"$(remove_input "$HOME/pkg-link" "$workspace")"
+  [ "$status" -eq 0 ]
+  [ "$(workspace_names "$HOME/dev/shop")" = "default" ]
+}
+
+@test "a workspace whose folder is gone, with cwd a symlink in the repo to a folder in none, exits 0 and says so in one line" {
+  colocated_repo shop
+  mkdir "$HOME/elsewhere"
+  ln -s "$HOME/elsewhere" "$HOME/dev/shop/ext"
+  (cd "$HOME/dev/shop" && jjw-cmd create readme-notes-d018f2)
+  workspace="$HOME/jj-workspaces/shop-readme-notes-d018f2"
+  rm -rf "$workspace"
+  run --separate-stderr claude-worktree-remove <<<"$(remove_input "$HOME/dev/shop/ext" "$workspace")"
+  [ "$status" -eq 0 ]
+  [ "${#stderr_lines[@]}" -eq 1 ]
+  [[ $stderr == "claude-worktree-remove: "*"$workspace"* ]] || false
+}
+
 @test "a plain git worktree from before the hooks, whose folder is gone, is pruned in a colocated or git-only repo" {
   colocated_repo shop
   git_repo plain
