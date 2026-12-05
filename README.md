@@ -482,11 +482,14 @@ opened SoundSource by then, it first launches with them in place.
 ## Tests
 
 ```sh
-bats test/
+bats --jobs "$(sysctl -n hw.ncpu)" --no-parallelize-within-files test/
 ```
 
-The suite takes about a minute on a Mac. It needs `bats-core`, `chezmoi`, `jq`, `jj`,
-`deno` and `age` (all in the Brewfile) and nothing else. `deno`
+That runs a test file per core at once, and takes about a minute on a Mac. Inside a
+file, bats would run tests in parallel too, but it waits a second for each free slot,
+so the slow files are split by subject instead. `bats test/` runs them one at a time.
+The suite needs `bats-core`, `parallel`, `chezmoi`, `jq`, `jj`, `deno` and `age` (all in
+the Brewfile) and nothing else. `deno`
 has to be one outside your home folder, such as the Brewfile's, because the tests' sandbox
 closes the home folder and so can't run the copy mise installs there. The network is used
 once, before any test runs, for `deno cache` to fetch the modules `jjw-cmd` imports into
