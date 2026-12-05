@@ -9,6 +9,11 @@ name = "Jake Demarest-Mays"
 email = {{ .email | quote }}
 
 [remotes.origin]
+# Track the usual trunk names wherever jj first sees them, including a plain git
+# clone colocated later with `jj git init --colocate`. jj only tracks the default
+# branch on `jj git clone`. Without tracking, `jj git fetch` never moves the local
+# bookmark, and git tools reading refs/heads/main (starship) show it behind.
+auto-track-bookmarks = "main | master | develop"
 # A bookmark made with `jj bookmark create` or `set` tracks origin from the start,
 # so the first `jj git push` needs no `--allow-new` or separate `jj bookmark track`.
 auto-track-created-bookmarks = "*"
