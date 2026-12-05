@@ -93,8 +93,9 @@ delete_github_keys() {
 }
 
 # What add has made so far, for undo_add: a Secure Enclave label, a key file under
-# $HOME, a public key registered on GitHub.
-made_label='' made_key_file='' registered_key=''
+# $HOME, a public key registered on GitHub. add_finished is true once the entry is
+# written, after which nothing is taken back.
+made_label='' made_key_file='' registered_key='' add_finished=false
 
 # Takes back what a failed add made, so a rerun starts clean. Each step runs whether
 # or not the one before it worked, and says so when it can't.
@@ -114,6 +115,16 @@ undo_add() {
   fi
 }
 
+# add's exit, however it comes: a run killed or failed before its entry was written
+# takes back what it made, and the admin scopes are dropped either way. Nothing here
+# stops at a failed step, so the scopes are dropped even when undo_add can't finish;
+# undo_add goes first because it still needs them.
+finish_add() {
+  set +e
+  [ "$add_finished" = true ] || undo_add
+  drop_admin_scopes
+}
+
 # A 1Password item's text field, as JSON.
 text_field() { jq -n --arg l "$1" --arg v "$2" '{label: $l, type: "STRING", value: $v}'; }
 
@@ -127,8 +138,7 @@ add() {
   label=github-$entry
   require_op
   with_admin_scopes
-  # The admin scopes are still held while undo_add deletes from GitHub.
-  trap '[ "$?" -eq 0 ] || undo_add; drop_admin_scopes' EXIT
+  trap finish_add EXIT
   mkdir -p "$HOME/.ssh"
   if [ "$(uname -s)" = Darwin ]; then
     secure=true
@@ -168,6 +178,7 @@ add() {
   fi | op item create --tags machine-key -
 
   write_entry "$entry" "$host" "$public_key" "$key_file" "$secure" "$today"
+  add_finished=true
   echo "$host now has its own key. Commit $(data_file), then chezmoi apply."
 }
 
