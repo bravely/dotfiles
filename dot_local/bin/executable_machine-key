@@ -61,10 +61,12 @@ active_key() { chezmoi execute-template '{{ includeTemplate "machine-key.json" .
 secure_enclave_key() {
   sc_auth create-ctk-identity -l "$1" -k p-256-ne -t none
   # -K writes a handle for every key the Secure Enclave holds, so it runs somewhere
-  # empty and only this key's handle moves into ~/.ssh.
+  # empty and only this key's handle moves into ~/.ssh. It asks for a PIN at the
+  # terminal, and these keys have none: an askpass that prints nothing answers it.
   local scratch
   scratch=$(mktemp -d "${TMPDIR:-/tmp}/machine-key.XXXXXX")
-  (cd "$scratch" && ssh-keygen -w "$PROVIDER" -K -N '' </dev/null >/dev/null)
+  (cd "$scratch" && SSH_ASKPASS=/usr/bin/true SSH_ASKPASS_REQUIRE=force \
+    ssh-keygen -w "$PROVIDER" -K -N '' </dev/null >/dev/null)
   mv "$scratch/id_ecdsa_sk_rk_$1" "$scratch/id_ecdsa_sk_rk_$1.pub" "$HOME/.ssh/"
   rm -rf "$scratch"
 }
