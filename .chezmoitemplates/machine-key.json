@@ -1,0 +1,8 @@
+{{- /* This machine's own signing key from .machineKeys, as JSON: the entry whose
+       machine is this host and that isn't revoked, or {} when there is none.
+       Templates read it with includeTemplate "machine-key.json" . | fromJson */ -}}
+{{- $key := dict -}}
+{{- range $name, $entry := .machineKeys -}}
+{{-   if and (eq $entry.machine $.chezmoi.hostname) (not (hasKey $entry "revoked")) }}{{ $key = $entry }}{{ end -}}
+{{- end -}}
+{{- toJson $key -}}

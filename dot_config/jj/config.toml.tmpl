@@ -1,3 +1,4 @@
+{{- $key := includeTemplate "machine-key.json" . | fromJson -}}
 #:schema https://docs.jj-vcs.dev/latest/config-schema.json
 # jj's user config, its equivalent of ~/.gitconfig. `jj config path --user` shows
 # where jj reads it from. https://docs.jj-vcs.dev/latest/config/
@@ -43,20 +44,35 @@ log = "builtin_log() | ancestors(immutable_heads().., 4) | (divergent() & (mine(
 # into a branch, main is a closest ancestor too and would otherwise move along.
 bookmark-advance-to = "@-"
 bookmark-advance-from = "coalesce(heads(bookmarks() & ::to ~ ::trunk()), trunk())"
+{{- if not $key }}
 # Sign my unsigned commits as they're pushed (see [signing]).
 git-sign-on-push = "~signed() & mine()"
+{{- end }}
 
 [signing]
+backend = "ssh"
+{{- if $key }}
+# This machine's own key signs unattended, so every commit of mine is signed as
+# it's written (docs/adr/0003-commit-signing.md.age). The same key and program
+# as git's in ~/.gitconfig.
+behavior = "own"
+key = {{ joinPath .chezmoi.homeDir $key.keyFile | quote }}
+{{-   if $key.secureEnclave }}
+backends.ssh.program = {{ joinPath .chezmoi.homeDir ".local/bin/ssh-keygen-sk" | quote }}
+{{-   else }}
+backends.ssh.program = "ssh-keygen"
+{{-   end }}
+{{- else }}
 # Sign at push time, not on every rewrite: jj rewrites commits constantly, and
 # each signature through 1Password can ask for approval. The same key and
 # program as git's in ~/.gitconfig.
 behavior = "drop"
-backend = "ssh"
 key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFO9fZ9+ST3WSFxlfTaIr1MIDLxT3OQFmsnd/Lw0zWBh"
-{{- if hasSuffix "WSL2" (get .chezmoi.kernel "osrelease") }}
+{{-   if hasSuffix "WSL2" (get .chezmoi.kernel "osrelease") }}
 backends.ssh.program = "/mnt/c/Users/Jake/AppData/Local/1Password/app/8/op-ssh-sign-wsl"
-{{- else }}
+{{-   else }}
 backends.ssh.program = "/Applications/1Password.app/Contents/MacOS/op-ssh-sign"
+{{-   end }}
 {{- end }}
 # Used only to verify signatures, as git does.
 backends.ssh.allowed-signers = {{ joinPath .chezmoi.homeDir ".config/git/allowed_signers" | quote }}

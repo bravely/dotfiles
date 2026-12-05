@@ -103,11 +103,83 @@ entries() { grep -hE '^[a-z]+ "' "$@" | sort -u; }
   [ "$output" = "$HOME/.config/git/allowed_signers" ]
 }
 
-@test "allowed_signers: the key is trusted for the machine's email" {
+# Override data for chezmoi execute-template: this machine is HOST, and the machine-key
+# data has ENTRIES (a JSON object of entry names to entries). Machine names here are
+# made up, so the repo's own entries for real machines never decide a test.
+as_machine() { printf '{"chezmoi": {"hostname": "%s"}, "machineKeys": %s}' "$1" "${2:-$NO_KEYS}"; }
+# The same, on WSL2 under Windows.
+as_wsl_machine() {
+  printf '{"chezmoi": {"hostname": "%s", "os": "linux", "kernel": {"osrelease": "6.6.87.2-microsoft-standard-WSL2"}}, "machineKeys": %s}' "$1" "${2:-$NO_KEYS}"
+}
+# KEY_JSON with a revoked date added to its one entry.
+revoked() { jq -c 'map_values(. + {"revoked": "2026-12-06"})' <<<"$1"; }
+
+NO_KEYS='{}'
+MAC_KEY='{"tokyo-3-2026-12-05": {"machine": "tokyo-3", "publicKey": "sk-ecdsa-sha2-nistp256@openssh.com AAAAmac", "keyFile": ".ssh/id_ecdsa_sk_rk_github-tokyo-3", "secureEnclave": true, "created": "2026-12-05"}}'
+MAC_KEY_REPLACED='{"tokyo-3-2027-11-20": {"machine": "tokyo-3", "publicKey": "sk-ecdsa-sha2-nistp256@openssh.com AAAAnew", "keyFile": ".ssh/id_ecdsa_sk_rk_github-tokyo-3-2027-11-20", "secureEnclave": true, "created": "2027-11-20"}}'
+WSL_KEY='{"nerv-2026-12-05": {"machine": "nerv", "publicKey": "ssh-ed25519 AAAAwsl", "keyFile": ".ssh/id_ed25519_github-nerv", "secureEnclave": false, "created": "2026-12-05"}}'
+SHARED_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFO9fZ9+ST3WSFxlfTaIr1MIDLxT3OQFmsnd/Lw0zWBh'
+
+# gitconfig KEY: KEY from the gitconfig rendered at $HOME/rendered.gitconfig.
+gitconfig() { in_sandbox git config --file "$HOME/rendered.gitconfig" "$1"; }
+
+@test "gitconfig: a Mac with its own key signs with it through ssh-keygen-sk" {
+  chezmoi_config
+  render dot_gitconfig.tmpl --override-data "$(as_machine tokyo-3 "$MAC_KEY")" >"$HOME/rendered.gitconfig"
+  [ "$(gitconfig user.signingkey)" = "$HOME/.ssh/id_ecdsa_sk_rk_github-tokyo-3" ]
+  [ "$(gitconfig gpg.ssh.program)" = "$HOME/.local/bin/ssh-keygen-sk" ]
+}
+
+@test "gitconfig: a WSL machine with its own key signs with plain ssh-keygen and pushes with Linux's ssh" {
+  chezmoi_config
+  render dot_gitconfig.tmpl --override-data "$(as_wsl_machine nerv "$WSL_KEY")" >"$HOME/rendered.gitconfig"
+  [ "$(gitconfig user.signingkey)" = "$HOME/.ssh/id_ed25519_github-nerv" ]
+  [ "$(gitconfig gpg.ssh.program)" = ssh-keygen ]
+  run gitconfig core.sshCommand
+  [ "$status" -eq 1 ]
+}
+
+@test "gitconfig: a machine with no key of its own, or a revoked one, signs with the shared key through 1Password" {
+  chezmoi_config
+  for data in "$(as_machine tokyo-3)" "$(as_machine tokyo-3 "$(revoked "$MAC_KEY")")"; do
+    render dot_gitconfig.tmpl --override-data "$data" >"$HOME/rendered.gitconfig"
+    [ "$(gitconfig user.signingkey)" = "$SHARED_KEY" ]
+    [ "$(gitconfig gpg.ssh.program)" = /Applications/1Password.app/Contents/MacOS/op-ssh-sign ]
+  done
+  render dot_gitconfig.tmpl --override-data "$(as_wsl_machine nerv)" >"$HOME/rendered.gitconfig"
+  [ "$(gitconfig gpg.ssh.program)" = /mnt/c/Users/Jake/AppData/Local/1Password/app/8/op-ssh-sign-wsl ]
+  [ "$(gitconfig core.sshCommand)" = ssh.exe ]
+}
+
+@test "gitconfig: a Mac whose old key was revoked and replaced signs with the new one" {
+  chezmoi_config
+  keys=$(jq -cs '.[0] + .[1]' <<<"$(revoked "$MAC_KEY") $MAC_KEY_REPLACED")
+  render dot_gitconfig.tmpl --override-data "$(as_machine tokyo-3 "$keys")" >"$HOME/rendered.gitconfig"
+  [ "$(gitconfig user.signingkey)" = "$HOME/.ssh/id_ecdsa_sk_rk_github-tokyo-3-2027-11-20" ]
+}
+
+@test "allowed_signers: the shared key is trusted for the machine's email" {
   chezmoi_config email=jake@work.test
-  run render dot_config/git/allowed_signers.tmpl
+  run render dot_config/git/allowed_signers.tmpl --override-data "$(as_machine tokyo-3)"
   [ "$status" -eq 0 ]
-  [ "$(grep -v '^#' <<<"$output" | awk '{print $1, $2, $3}')" = 'jake@work.test namespaces="git" ssh-ed25519' ]
+  grep -qxF "jake@work.test namespaces=\"git\" $SHARED_KEY" <<<"$output"
+}
+
+@test "allowed_signers: every machine's own key is trusted for the email, on every machine" {
+  chezmoi_config email=jake@work.test
+  keys=$(jq -cs 'add' <<<"$MAC_KEY $WSL_KEY")
+  run render dot_config/git/allowed_signers.tmpl --override-data "$(as_machine some-other-mac "$keys")"
+  [ "$status" -eq 0 ]
+  grep -qxF 'jake@work.test namespaces="git" sk-ecdsa-sha2-nistp256@openssh.com AAAAmac' <<<"$output"
+  grep -qxF 'jake@work.test namespaces="git" ssh-ed25519 AAAAwsl' <<<"$output"
+  grep -qxF "jake@work.test namespaces=\"git\" $SHARED_KEY" <<<"$output"
+}
+
+@test "allowed_signers: a revoked machine's key verifies only signatures from before the day it was revoked" {
+  chezmoi_config email=jake@work.test
+  run render dot_config/git/allowed_signers.tmpl --override-data "$(as_machine some-other-mac "$(revoked "$MAC_KEY")")"
+  [ "$status" -eq 0 ]
+  grep -qxF 'jake@work.test namespaces="git",valid-before="20261206" sk-ecdsa-sha2-nistp256@openssh.com AAAAmac' <<<"$output"
 }
 
 @test "jj config: parses as TOML, carries the machine's email and Jake's name, and updates a stale workspace by itself, for both answers" {
@@ -118,6 +190,37 @@ entries() { grep -hE '^[a-z]+ "' "$@" | sort -u; }
       '{{ $c := include (joinPath .chezmoi.homeDir "rendered.jj.toml") | fromToml }}{{ $c.user.name }} <{{ $c.user.email }}> auto-update-stale={{ index $c.snapshot "auto-update-stale" }}'
     [ "$status" -eq 0 ]
     [ "$output" = "Jake Demarest-Mays <jake@$machine.test> auto-update-stale=true" ]
+  done
+}
+
+# jjconfig KEY: what jj itself reads for KEY from $HOME/rendered.jj.toml, or nothing.
+jjconfig() { in_sandbox JJ_CONFIG="$HOME/rendered.jj.toml" jj config get "$1" 2>/dev/null; }
+
+@test "jj config: a Mac with its own key signs every commit of mine as it's written, through ssh-keygen-sk" {
+  chezmoi_config
+  render dot_config/jj/config.toml.tmpl --override-data "$(as_machine tokyo-3 "$MAC_KEY")" >"$HOME/rendered.jj.toml"
+  [ "$(jjconfig signing.behavior)" = own ]
+  [ "$(jjconfig signing.key)" = "$HOME/.ssh/id_ecdsa_sk_rk_github-tokyo-3" ]
+  [ "$(jjconfig signing.backends.ssh.program)" = "$HOME/.local/bin/ssh-keygen-sk" ]
+  [ "$(jjconfig revsets.git-sign-on-push)" = "none()" ]
+}
+
+@test "jj config: a WSL machine with its own key signs with plain ssh-keygen" {
+  chezmoi_config
+  render dot_config/jj/config.toml.tmpl --override-data "$(as_wsl_machine nerv "$WSL_KEY")" >"$HOME/rendered.jj.toml"
+  [ "$(jjconfig signing.behavior)" = own ]
+  [ "$(jjconfig signing.key)" = "$HOME/.ssh/id_ed25519_github-nerv" ]
+  [ "$(jjconfig signing.backends.ssh.program)" = ssh-keygen ]
+}
+
+@test "jj config: a machine with no key of its own, or a revoked one, signs at push with the shared key through 1Password" {
+  chezmoi_config
+  for data in "$(as_machine tokyo-3)" "$(as_machine tokyo-3 "$(revoked "$MAC_KEY")")"; do
+    render dot_config/jj/config.toml.tmpl --override-data "$data" >"$HOME/rendered.jj.toml"
+    [ "$(jjconfig signing.behavior)" = drop ]
+    [ "$(jjconfig signing.key)" = "$SHARED_KEY" ]
+    [ "$(jjconfig signing.backends.ssh.program)" = /Applications/1Password.app/Contents/MacOS/op-ssh-sign ]
+    [ "$(jjconfig revsets.git-sign-on-push)" = '~signed() & mine()' ]
   done
 }
 
@@ -339,4 +442,52 @@ $HOME/.claude/rules" ]
   [ -s "$HOME/Brewfile" ]
   run in_sandbox git config --file "$HOME/.gitconfig" user.email
   [ "$output" = jake@home.test ]
+}
+
+# sshconfig HOST: what ssh resolves for HOST from $HOME/rendered.ssh_config, lowercased
+# keys and all, as `ssh -G` prints it. Parsing only: no connection is made. It runs
+# outside the sandbox, which keeps ssh out of reach of every script (isolation.bats).
+sshconfig() { /usr/bin/ssh -G -F "$HOME/rendered.ssh_config" "$1" </dev/null; }
+
+@test "ssh config: on a Mac with its own key, GitHub gets that key through Apple's provider and never asks 1Password" {
+  chezmoi_config
+  render private_dot_ssh/private_config.tmpl --override-data "$(as_machine tokyo-3 "$MAC_KEY")" >"$HOME/rendered.ssh_config"
+  run sshconfig github.com
+  [ "$status" -eq 0 ]
+  grep -qxF "identityfile $HOME/.ssh/id_ecdsa_sk_rk_github-tokyo-3" <<<"$output"
+  [ "$(grep -c '^identityfile ' <<<"$output")" -eq 1 ]
+  grep -qxF 'securitykeyprovider /usr/lib/ssh-keychain.dylib' <<<"$output"
+  grep -qxF 'identitiesonly yes' <<<"$output"
+  grep -qxF 'identityagent none' <<<"$output"
+}
+
+@test "ssh config: every other host, on any Mac, goes through 1Password's agent" {
+  chezmoi_config
+  for data in "$(as_machine tokyo-3 "$MAC_KEY")" "$(as_machine tokyo-3)"; do
+    render private_dot_ssh/private_config.tmpl --override-data "$data" >"$HOME/rendered.ssh_config"
+    run sshconfig example.com
+    grep -qE "^identityagent /.*/Library/Group Containers/2BUA8C4S2C\\.com\\.1password/t/agent\\.sock$" <<<"$output"
+  done
+}
+
+@test "ssh config: a Mac with no key of its own sends GitHub through 1Password's agent too" {
+  chezmoi_config
+  render private_dot_ssh/private_config.tmpl --override-data "$(as_machine tokyo-3)" >"$HOME/rendered.ssh_config"
+  run sshconfig github.com
+  grep -qE "^identityagent /.*/Library/Group Containers/2BUA8C4S2C\\.com\\.1password/t/agent\\.sock$" <<<"$output"
+}
+
+@test "ssh config: chezmoi leaves ~/.ssh/config alone on WSL, and manages it on a Mac" {
+  chezmoi_config
+  run render .chezmoiignore --override-data "$(as_wsl_machine nerv "$WSL_KEY")"
+  grep -qxF '.ssh/config' <<<"$output"
+  run render .chezmoiignore --override-data "$(as_machine tokyo-3 "$MAC_KEY")"
+  ! grep -qxF '.ssh/config' <<<"$output" || false
+}
+
+@test "zshrc: leaves SSH_AUTH_SOCK to the system, since ssh's config names each host's agent" {
+  chezmoi_config
+  run render dot_zshrc.tmpl
+  [ "$status" -eq 0 ]
+  ! grep -q 'SSH_AUTH_SOCK' <<<"$output" || false
 }

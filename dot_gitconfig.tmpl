@@ -1,8 +1,9 @@
+{{- $key := includeTemplate "machine-key.json" . | fromJson -}}
 [core]
 	excludesfile = /Users/bravely/.gitignore
 	# pager = less -FRX
 	pager = delta
-{{- if hasSuffix "WSL2" (get .chezmoi.kernel "osrelease") }}
+{{- if and (hasSuffix "WSL2" (get .chezmoi.kernel "osrelease")) (not $key) }}
   sshCommand = ssh.exe
 {{- end }}
 [interactive]
@@ -10,7 +11,11 @@
 [user]
 	email = {{ .email | quote }}
 	name = Jake Demarest-Mays
+{{- if $key }}
+	signingkey = {{ joinPath .chezmoi.homeDir $key.keyFile }}
+{{- else }}
 	signingkey = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFO9fZ9+ST3WSFxlfTaIr1MIDLxT3OQFmsnd/Lw0zWBh
+{{- end }}
 [url "git@github.com:"]
 	insteadOf = https://github.com/
 [alias]
@@ -51,7 +56,11 @@
 [gpg]
 	format = ssh
 [gpg "ssh"]
-{{- if hasSuffix "WSL2" (get .chezmoi.kernel "osrelease") }}
+{{- if and $key $key.secureEnclave }}
+	program = {{ joinPath .chezmoi.homeDir ".local/bin/ssh-keygen-sk" }}
+{{- else if $key }}
+	program = ssh-keygen
+{{- else if hasSuffix "WSL2" (get .chezmoi.kernel "osrelease") }}
   program = "/mnt/c/Users/Jake/AppData/Local/1Password/app/8/op-ssh-sign-wsl"
 {{- else }}
 	program = /Applications/1Password.app/Contents/MacOS/op-ssh-sign

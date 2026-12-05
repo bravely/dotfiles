@@ -62,9 +62,9 @@ In order. Each step depends on the ones before it.
    ```
 
 7. **Set up 1Password.** Sign in to the desktop app and turn on its SSH agent
-   (Settings → Developer). Commit signing depends on it: `.gitconfig` points
-   `gpg.ssh.program` at its `op-ssh-sign`, and `.zshrc` points `SSH_AUTH_SOCK` at
-   `~/.1password/agent.sock`.
+   (Settings → Developer). Until step 10 gives this machine its own key, commit
+   signing and pushing go through it: `.gitconfig` points `gpg.ssh.program` at its
+   `op-ssh-sign`, and `~/.ssh/config` sends every host to its agent.
 
 8. **Restore the age key and apply again.** The SoundSource settings in this repo are
    encrypted with age (see [SoundSource](#soundsource)), so the first apply, which had
@@ -92,13 +92,32 @@ In order. Each step depends on the ones before it.
    From then on, every `chezmoi apply` keeps gh's `git_protocol` on SSH
    (`run_after_gh-git-protocol.sh`).
 
-10. **Grant permissions** when macOS asks: Karabiner-Elements needs Input Monitoring
+10. **Give this machine its own key**, so it signs and pushes without anyone at it:
+
+    ```sh
+    machine-key add
+    ```
+
+    It asks for a browser sign-in to `gh` twice, once to grant the scopes for adding
+    keys and once to drop them. Then apply, so this machine starts using the key:
+
+    ```sh
+    chezmoi apply
+    ```
+
+    The entry it wrote in the chezmoi source's `.chezmoidata/machine-keys.toml` is
+    uncommitted. Land it with a pull request like any other change, so the other
+    machines' `allowed_signers` trust the key too.
+
+    See [Signing keys](#signing-keys) for revoking and replacing one.
+
+11. **Grant permissions** when macOS asks: Karabiner-Elements needs Input Monitoring
     and its driver extension approved under Privacy & Security.
 
-11. **Open a new terminal** so the rendered `.zshrc` loads, then run `chezmoi diff`. It
+12. **Open a new terminal** so the rendered `.zshrc` loads, then run `chezmoi diff`. It
     should print nothing.
 
-12. **Install Claude Code and let it fetch its plugins.** chezmoi has already written
+13. **Install Claude Code and let it fetch its plugins.** chezmoi has already written
     `~/.claude/settings.json`, which declares the plugins every machine gets. Claude Code
     installs them in the background during its first session, so launch it once, quit,
     and check:
@@ -187,6 +206,25 @@ checkout.
 ```sh
 chezmoi execute-template <"$(chezmoi source-path)/run_onchange_after_jake-mode-update.sh.tmpl" | sh
 ```
+
+## Signing keys
+
+Each machine signs commits and pushes to GitHub with its own key, with no prompt. On
+a Mac the key lives in the Secure Enclave and can't be copied off; on WSL it is a key
+file. `.chezmoidata/machine-keys.toml` lists every machine's key, the gitconfig, jj and
+`~/.ssh/config` templates take this machine's, and `allowed_signers` trusts them all.
+A machine with no key of its own signs through 1Password as before. The reasoning is
+in `docs/adr/0003-commit-signing.md.age`, encrypted (see `docs/agents/domain.md`).
+
+```sh
+machine-key add               # give this machine its key; commit the entry it writes
+machine-key revoke MACHINE    # from any machine: delete its keys from GitHub, date its entry
+machine-key check             # warn if this Mac's key is near the date sc_auth gives it
+```
+
+`revoke` keeps the entry, dated, so commits the machine signed before that day still
+verify. To replace a key, revoke it and add again. Every `chezmoi apply` runs `check`
+(`run_after_machine-key-check.sh`), so a key nearing its date says so.
 
 ## Scripts
 
