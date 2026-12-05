@@ -155,18 +155,12 @@ cask "docker-desktop"
 cask "font-fira-code"
 cask "font-iosevka"
 cask "font-jetbrains-mono-nerd-font"
-# Terminal emulator that uses platform-native UI and GPU acceleration
-cask "ghostty"
 # Web browser
 cask "google-chrome"
 # Keyboard customiser
 cask "karabiner-elements"
 # Animated screen capture application
 cask "licecap"
-# Screen and video recording software
-cask "loom"
-# Shows the next meeting in the menu bar
-cask "meetingbar"
 # Knowledge base that works on top of a local folder of plain text Markdown files
 cask "obsidian"
 # Record your screen, voice and drawings into compact bundles for coding agents
