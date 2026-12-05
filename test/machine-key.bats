@@ -202,6 +202,23 @@ api -X DELETE user/ssh_signing_keys/401" ]
   [[ $output == *"couldn't delete 1Password item item-1"* ]] || false
 }
 
+@test "add on a Mac: leaves no temp directory when downloading the key's handle fails" {
+  stub ssh-keygen fail '-w' 1 'sk_load_resident failed'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$SANDBOX/tmp")" ]
+}
+
+@test "add on a Mac: leaves no temp directory of every Secure Enclave key's handle when it can't move its own into ~/.ssh" {
+  stub sc_auth identity github-other-2026-01-01
+  chmod a-w "$HOME/.ssh"
+  run machine-key add
+  chmod u+w "$HOME/.ssh"
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$SANDBOX/tmp")" ]
+  [ "$(stub sc_auth labels)" = github-other-2026-01-01 ]
+}
+
 @test "add: says so when GitHub keeps one of the keys it made, and still deletes the other" {
   github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
   stub op fail 'item create' 1 '[ERROR] vault is locked'
