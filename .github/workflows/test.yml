@@ -1,9 +1,11 @@
 # Run the bats tests under test/ on every pull request and every push to main.
 #
 # macOS, not Ubuntu: the scripts under test use plutil and the tests run macOS's
-# zsh, bash 3.2 and git. The job id `ci` is what gh-repo-profile requires by
-# default, so making this check required later is `gh-repo-profile REPO` with no
-# flags; test/repo.bats fails if the id and that default ever drift apart.
+# zsh, bash 3.2 and git. A runner has three cores, so the test files are dealt out
+# to four runners that run at once, balanced by size, and `ci` passes only when every
+# one of them did. The job id `ci` is what gh-repo-profile requires by default, so
+# making this check required later is `gh-repo-profile REPO` with no flags;
+# test/repo.bats fails if the id and that default ever drift apart.
 #
 # The tests touch nothing outside their own temporary directories and need no
 # network and no secrets, so the workflow gets read-only permissions.
@@ -23,9 +25,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ci:
+  shard:
     runs-on: macos-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3]
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -53,5 +59,22 @@ jobs:
           zsh --version
           /bin/bash --version | head -1
 
-      - name: Run the tests
-        run: bats --jobs "$(sysctl -n hw.ncpu)" --no-parallelize-within-files --print-output-on-failure --timing test/
+      # Each file, largest first, goes to the shard with the fewest bytes of tests so far.
+      - name: Run this shard's tests
+        env:
+          SHARDS: 4
+          INDEX: ${{ matrix.index }}
+        run: |
+          files=$(wc -c test/*.bats | sed '$d' | sort -rn | awk -v n="$SHARDS" -v i="$INDEX" '
+            { s = 0; for (k = 1; k < n; k++) if (load[k] < load[s]) s = k; load[s] += $1; if (s == i) print $2 }')
+          echo "$files"
+          echo "$files" | xargs bats --jobs "$(sysctl -n hw.ncpu)" --no-parallelize-within-files --print-output-on-failure --timing
+
+  ci:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every shard passed
+        run: test "${{ needs.shard.result }}" = success
