@@ -490,8 +490,9 @@ has to be one outside your home folder, such as the Brewfile's, because the test
 closes the home folder and so can't run the copy mise installs there. The network is used
 once, before any test runs, for `deno cache` to fetch the modules `jjw-cmd` imports into
 the throwaway home that every test starts from; no test has it. No secrets, no
-GitHub token. CI runs the same command on `macos-latest` for every pull request and
-every push to `main`. The job is called `ci`, which is the check `gh-repo-profile`
+GitHub token. CI runs the same command for every pull request and every push to `main`,
+on four `macos-latest` runners at once, each given a share of the test files. The job
+that passes when all four did is called `ci`, which is the check `gh-repo-profile`
 requires by default.
 
 Each script and template is tested the way it is installed. `chezmoi apply` puts the
