@@ -9,13 +9,6 @@
 bats_require_minimum_version 1.5.0
 load harness
 
-setup() {
-  sandbox_init
-  # jj will not make commits without an identity.
-  in_sandbox jj config set --user user.name "Test User"
-  in_sandbox jj config set --user user.email test@dotfiles.test
-}
-
 # The hook takes no arguments, only the JSON on stdin.
 claude-worktree-create() { in_sandbox "$SUITE_HOME/.local/bin/claude-worktree-create"; }
 
