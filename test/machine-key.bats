@@ -137,6 +137,56 @@ api -X DELETE user/ssh_signing_keys/401" ]
   [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
 }
 
+DROP_SCOPES='auth refresh -h github.com -s read:public_key\,read:ssh_signing_key\,read:gpg_key -r admin:public_key\,admin:ssh_signing_key'
+
+@test "add on a Mac: takes back what it made and drops the admin scopes even when it can't write to stderr" {
+  github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  run in_sandbox bash -c 'exec "$0" add 2>&-' "$SUITE_HOME/.local/bin/machine-key"
+  [ "$status" -ne 0 ]
+  [ -z "$(stub sc_auth labels)" ]
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
+  [ "$(stub gh calls | tail -1)" = "$DROP_SCOPES" ]
+}
+
+# add_signalled_at_1password SIGNAL: runs add in a process group of its own, as a
+# terminal does, and sends SIGNAL to the group while 1Password is creating the item.
+add_signalled_at_1password() {
+  github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
+  stub op hang 'item create'
+  in_sandbox bash -c '
+    set -m
+    "$0" add >/dev/null 2>&1 &
+    pid=$!
+    i=0
+    while [ ! -e "$STUB_STATE/op/hanging" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); /bin/sleep 0.1; done
+    kill -"$1" -- -"$pid"
+    wait "$pid" || true' "$SUITE_HOME/.local/bin/machine-key" "$1"
+}
+
+@test "add on a Mac: a hangup at the 1Password step, as closing the terminal sends, takes back what it made" {
+  add_signalled_at_1password HUP
+  [ -z "$(stub sc_auth labels)" ]
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
+  [ "$(stub gh calls | grep -- '-X DELETE')" = "api -X DELETE user/keys/301
+api -X DELETE user/ssh_signing_keys/401" ]
+  [ "$(stub gh calls | tail -1)" = "$DROP_SCOPES" ]
+}
+
+@test "add on a Mac: being terminated at the 1Password step takes back what it made" {
+  add_signalled_at_1password TERM
+  [ -z "$(stub sc_auth labels)" ]
+  [ "$(stub gh calls | grep -c -- '-X DELETE')" -eq 2 ]
+}
+
+@test "add: a failure after the entry is written keeps the key, since the run finished" {
+  run in_sandbox bash -c 'exec "$0" add >&-' "$SUITE_HOME/.local/bin/machine-key"
+  [ "$(active_key | jq -r .keyFile)" = ".ssh/id_ecdsa_sk_rk_github-$ENTRY" ]
+  [ "$(stub sc_auth labels)" = "github-$ENTRY" ]
+  [ -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ]
+  [ -z "$(stub gh calls | grep -- '-X DELETE')" ]
+}
+
 @test "add: refuses a machine that already has an unrevoked key, and touches nothing" {
   with_entry "$HOST-2026-11-01" "$HOST" "sk-ecdsa-sha2-nistp256@openssh.com AAAAold"
   run machine-key add
