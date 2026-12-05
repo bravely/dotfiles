@@ -222,6 +222,10 @@ so I can start sessions in it from claude.ai/code or the Claude mobile app while
 Mac is awake. Each server is a LaunchAgent that starts at login and is restarted if it
 dies. The script writes the agents on demand rather than chezmoi writing them, because
 which repos get one differs per machine and they often aren't cloned when chezmoi runs.
+The exception is jake-mode, which every machine has: every `chezmoi apply` runs
+`claude-rc ensure ~/dev/jake-mode` (`run_after_claude-rc-jake-mode.sh`). Until the
+one-time steps below are done, it prints what `ensure` refused with and lets the
+apply finish.
 
 ```sh
 claude-rc ensure [DIR]           # set up or update the server for the repo at DIR (default: here); no-op if current
