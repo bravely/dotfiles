@@ -173,6 +173,10 @@ add() {
   gh ssh-key add "$pub" --title "$host" --type authentication
   gh ssh-key add "$pub" --title "$host" --type signing
   fingerprint=$(ssh-keygen -l -f "$pub" | cut -d' ' -f2)
+  local until=''
+  if [ "$secure" = true ]; then
+    until=$(valid_to "$label") || die "the Secure Enclave has no key labelled $label"
+  fi
 
   # The item goes to op as JSON on stdin, so the private key on WSL never reaches a
   # command line. A Mac's item is an inventory note: its key can't leave the machine.
@@ -183,7 +187,7 @@ add() {
     text_field 'GitHub title' "$host"
     text_field created "$today"
     if [ "$secure" = true ]; then
-      text_field 'valid to' "$(valid_to "$label" || die "the Secure Enclave has no key labelled $label")"
+      text_field 'valid to' "$until"
     fi
   )
   local item
