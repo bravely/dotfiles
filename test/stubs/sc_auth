@@ -5,7 +5,10 @@
 # Modelled calls:
 #   create-ctk-identity -l LABEL -k p-256-ne -t none
 #                         adds LABEL, valid until a year on (12/5/27, as a fixed date)
-#   list-ctk-identities   the table sc_auth prints, one row per identity
+#   list-ctk-identities   the table sc_auth prints, one row per identity, each with a
+#                         hash of its own
+#   delete-ctk-identity -h HASH
+#                         removes the identity with that hash
 #
 # Verbs for tests:
 #   identity LABEL [VALID_TO]   LABEL already exists; VALID_TO as sc_auth prints it,
@@ -18,7 +21,13 @@
 # shellcheck source=stub.sh
 . "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
 
-add_identity() { printf '%s\t%s\n' "$1" "${2:-12/5/27}" >>"$STUB_DIR/identities"; }
+# Each identity is a line: label, valid-to date, and a hash numbered in creation order.
+add_identity() {
+  local n
+  n=$(grep -c '' "$STUB_DIR/identities" 2>/dev/null) || n=0
+  n=$((n + 1))
+  printf '%s\t%s\t%040X\n' "$1" "${2:-12/5/27}" "$n" >>"$STUB_DIR/identities"
+}
 
 behave() {
   case ${1-} in
@@ -28,10 +37,15 @@ behave() {
     list-ctk-identities)
       [ "$#" -eq 1 ] || stub_unexpected "$@"
       printf 'Key Type Public Key Hash                          Prot Label Common Name Email Address Valid To         Valid \n'
-      local label valid
-      while IFS=$'\t' read -r label valid; do
-        printf 'p-256-ne 432F687A391E52CDEAD37CE474F35BE5646C9E08 none %s %s               %s, 8:15 AM YES   \n' "$label" "$label" "$valid"
+      local label valid hash
+      while IFS=$'\t' read -r label valid hash; do
+        printf 'p-256-ne %s none %s %s               %s, 8:15 AM YES   \n' "$hash" "$label" "$label" "$valid"
       done <"$STUB_DIR/identities" 2>/dev/null ;;
+    delete-ctk-identity)
+      [ "$#" -eq 3 ] && [ "$2" = -h ] || stub_unexpected "$@"
+      grep -q "	$3\$" "$STUB_DIR/identities" 2>/dev/null || { echo "no identity with hash $3" >&2; return 1; }
+      grep -v "	$3\$" "$STUB_DIR/identities" >"$STUB_DIR/identities.new" || true
+      mv "$STUB_DIR/identities.new" "$STUB_DIR/identities" ;;
     *) stub_unexpected "$@" ;;
   esac
 }

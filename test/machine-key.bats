@@ -92,7 +92,7 @@ field() { stub op sent | jq -r --arg l "$1" '.fields[] | select(.label == $l) | 
 @test "add on a Mac: records the key in 1Password as an inventory note, since the key itself can't leave the machine" {
   run machine-key add
   [ "$status" -eq 0 ]
-  [ "$(stub op calls | tail -1)" = "item create --tags machine-key -" ]
+  [ "$(stub op calls | tail -1)" = "item create --tags machine-key --format json -" ]
   [ "$(stub op sent | jq -r .title)" = "SSH key — $HOST" ]
   [ "$(stub op sent | jq -r .category)" = SECURE_NOTE ]
   [ "$(field 'public key')" = "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY" ]
@@ -101,6 +101,148 @@ field() { stub op sent | jq -r --arg l "$1" '.fields[] | select(.label == $l) | 
   [ "$(field created)" = "$TODAY" ]
   [ "$(field 'valid to')" = 2027-12-05 ]
   [ "$(stub op sent | jq '[.fields[] | select(.type == "SSHKEY")] | length')" -eq 0 ]
+}
+
+# GitHub already holds this run's new key, as a run that registered it and then failed
+# would leave it.
+github_has_new_key() {
+  stub gh route user/keys <<JSON
+[{"id": 301, "key": "$1", "title": "$HOST"}]
+JSON
+  stub gh route user/ssh_signing_keys <<JSON
+[{"id": 401, "key": "$1", "title": "$HOST"}]
+JSON
+}
+
+@test "add on a Mac: when 1Password turns the item away, takes back the key it made, here and on GitHub, so a rerun starts clean" {
+  github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ -z "$(stub sc_auth labels)" ]
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY.pub" ] || false
+  [ "$(stub gh calls | grep -- '-X DELETE')" = "api -X DELETE user/keys/301
+api -X DELETE user/ssh_signing_keys/401" ]
+  [ "$(stub gh calls | tail -1)" = 'auth refresh -h github.com -s read:public_key\,read:ssh_signing_key\,read:gpg_key -r admin:public_key\,admin:ssh_signing_key' ]
+  [ "$(active_key)" = '{}' ]
+}
+
+@test "add on a Mac: when GitHub turns the key away, takes back the Secure Enclave key, and leaves other keys alone" {
+  stub sc_auth identity github-other-2026-01-01
+  stub gh fail 'ssh-key add' 1 'key is already in use'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ "$(stub sc_auth labels)" = github-other-2026-01-01 ]
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
+}
+
+DROP_SCOPES='auth refresh -h github.com -s read:public_key\,read:ssh_signing_key\,read:gpg_key -r admin:public_key\,admin:ssh_signing_key'
+
+@test "add on a Mac: takes back what it made and drops the admin scopes even when it can't write to stderr" {
+  github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  run in_sandbox bash -c 'exec "$0" add 2>&-' "$SUITE_HOME/.local/bin/machine-key"
+  [ "$status" -ne 0 ]
+  [ -z "$(stub sc_auth labels)" ]
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
+  [ "$(stub gh calls | tail -1)" = "$DROP_SCOPES" ]
+}
+
+# add_signalled_at_1password SIGNAL: runs add in a process group of its own, as a
+# terminal does, and sends SIGNAL to the group while 1Password is creating the item.
+add_signalled_at_1password() {
+  github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
+  stub op hang 'item create'
+  in_sandbox bash -c '
+    set -m
+    "$0" add >/dev/null 2>&1 &
+    pid=$!
+    i=0
+    while [ ! -e "$STUB_STATE/op/hanging" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); /bin/sleep 0.1; done
+    kill -"$1" -- -"$pid"
+    wait "$pid" || true' "$SUITE_HOME/.local/bin/machine-key" "$1"
+}
+
+@test "add on a Mac: a hangup at the 1Password step, as closing the terminal sends, takes back what it made" {
+  add_signalled_at_1password HUP
+  [ -z "$(stub sc_auth labels)" ]
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
+  [ "$(stub gh calls | grep -- '-X DELETE')" = "api -X DELETE user/keys/301
+api -X DELETE user/ssh_signing_keys/401" ]
+  [ "$(stub gh calls | tail -1)" = "$DROP_SCOPES" ]
+}
+
+@test "add on a Mac: being terminated at the 1Password step takes back what it made" {
+  add_signalled_at_1password TERM
+  [ -z "$(stub sc_auth labels)" ]
+  [ "$(stub gh calls | grep -c -- '-X DELETE')" -eq 2 ]
+}
+
+@test "add: a failure after the entry is written keeps the key, since the run finished" {
+  run in_sandbox bash -c 'exec "$0" add >&-' "$SUITE_HOME/.local/bin/machine-key"
+  [ "$(active_key | jq -r .keyFile)" = ".ssh/id_ecdsa_sk_rk_github-$ENTRY" ]
+  [ "$(stub sc_auth labels)" = "github-$ENTRY" ]
+  [ -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ]
+  [ -z "$(stub gh calls | grep -- '-X DELETE')" ]
+}
+
+@test "add: when writing its entry fails, deletes the 1Password item it made, so a rerun doesn't make a second" {
+  chmod a-w "$SANDBOX/source/.chezmoidata/machine-keys.toml"
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ "$(stub op calls | tail -1)" = "item delete item-1" ]
+}
+
+@test "add: says so when 1Password keeps the item it made" {
+  chmod a-w "$SANDBOX/source/.chezmoidata/machine-keys.toml"
+  stub op fail 'item delete' 1 '[ERROR] vault is locked'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete 1Password item item-1"* ]] || false
+}
+
+@test "add on a Mac: leaves no temp directory when downloading the key's handle fails" {
+  stub ssh-keygen fail '-w' 1 'sk_load_resident failed'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$SANDBOX/tmp")" ]
+}
+
+@test "add on a Mac: leaves no temp directory of every Secure Enclave key's handle when it can't move its own into ~/.ssh" {
+  stub sc_auth identity github-other-2026-01-01
+  chmod a-w "$HOME/.ssh"
+  run machine-key add
+  chmod u+w "$HOME/.ssh"
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$SANDBOX/tmp")" ]
+  [ "$(stub sc_auth labels)" = github-other-2026-01-01 ]
+}
+
+@test "add: says so when GitHub keeps one of the keys it made, and still deletes the other" {
+  github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  stub gh fail 'api -X DELETE user/keys/' 1 'gh: HTTP 502'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete the key from GitHub"* ]] || false
+  stub gh calls | grep -qxF 'api -X DELETE user/ssh_signing_keys/401'
+}
+
+@test "add: says so when it can't read GitHub's key lists to delete its key" {
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  stub gh route-fails user/keys
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete the key from GitHub"* ]] || false
+}
+
+@test "add on a Mac: says so when it can't find its key in the Secure Enclave to delete it" {
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  stub sc_auth fail list-ctk-identities 1 'sc_auth: error'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete github-$ENTRY from the Secure Enclave"* ]] || false
 }
 
 @test "add: refuses a machine that already has an unrevoked key, and touches nothing" {
@@ -140,6 +282,15 @@ field() { stub op sent | jq -r --arg l "$1" '.fields[] | select(.label == $l) | 
 }
 
 # entry NAME: the entry NAME from the source's data, as JSON.
+@test "add on WSL: when 1Password turns the item away, deletes the key file it made" {
+  stub uname wsl
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ ! -e "$HOME/.ssh/id_ed25519_github-$ENTRY" ] || false
+  [ ! -e "$HOME/.ssh/id_ed25519_github-$ENTRY.pub" ] || false
+}
+
 entry() { in_sandbox chezmoi data --format json | jq -c --arg n "$1" '.machineKeys[$n]'; }
 
 # The account's keys on GitHub: nerv's own key, plus one that is someone else's
@@ -194,6 +345,17 @@ api -X DELETE user/ssh_signing_keys/202" ]
   [ "$status" -eq 1 ]
   [[ $output == *"1Password isn't signed in"*"op signin"* ]] || false
   [ -z "$(stub gh calls)" ]
+  [ "$(entry nerv-2026-11-01 | jq -r 'has("revoked")')" = false ]
+}
+
+@test "revoke: still deletes the signing key when GitHub refuses the login key's delete, and fails" {
+  with_entry nerv-2026-11-01 nerv "sk-ecdsa-sha2-nistp256@openssh.com AAAAnerv"
+  github_has_nerv_and_shared_keys
+  stub gh fail 'api -X DELETE user/keys/' 1 'gh: HTTP 502'
+  run machine-key revoke nerv
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete nerv's key from GitHub"* ]] || false
+  stub gh calls | grep -qxF 'api -X DELETE user/ssh_signing_keys/202'
   [ "$(entry nerv-2026-11-01 | jq -r 'has("revoked")')" = false ]
 }
 
