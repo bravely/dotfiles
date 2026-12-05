@@ -283,10 +283,14 @@ Logs are in `~/Library/Logs/claude-rc-<path>.log`. The servers run the native
 installer's `~/.local/bin/claude` when it exists, and otherwise whichever `claude` is
 on PATH, such as Homebrew's `/opt/homebrew/bin/claude`.
 
-`ensure` also installs one updater agent per machine. It watches that same claude
-path and runs `claude-rc restart --all` when it changes, because
-Claude's updater prunes old versions, and a server still running a pruned version
-reports Ready while every session it starts fails.
+`ensure` also installs one updater agent per machine, because Claude's updater
+prunes old versions, and a server still running a pruned version reports Ready
+while every session it starts fails. An update installs the new version and
+repoints the `claude` symlink at it, and launchd's WatchPaths never fires for a
+repointed symlink. So the updater watches the folder holding `claude` and runs
+`claude-rc restart --if-updated`, which restarts every server only when `claude`
+resolves to a different file than at the last restart
+(`~/.local/state/claude-rc/restarted-onto`).
 
 A server has no terminal to answer prompts, so two one-time steps come first, and
 `ensure` refuses until they're done:

@@ -123,7 +123,7 @@ plist_field() { plutil -extract "$2" raw -o - "$1"; }
   SANDBOX_PATH=${claude%/*}:$SANDBOX_PATH
   serve dotfiles >/dev/null
   [ "$(plutil -extract ProgramArguments json -o - "$(agents)/$(label_for dotfiles).plist" | jq -r '.[0]')" = "$claude" ]
-  [ "$(plutil -extract WatchPaths json -o - "$(agents)/$UPDATER.plist" | jq -r '.[]')" = "$claude" ]
+  [ "$(plutil -extract WatchPaths json -o - "$(agents)/$UPDATER.plist" | jq -r '.[]')" = "${claude%/*}" ]
 }
 
 @test "the native install in ~/.local/bin wins over a claude earlier on PATH" {
@@ -304,11 +304,14 @@ nothing_installed() {
   [[ $(stub launchctl loaded-labels) == *"$UPDATER"* ]] || false
 }
 
-@test "the updater runs restart --all whenever the claude binary changes" {
+# launchd's WatchPaths never fires when a watched symlink is repointed, which is how
+# an update installs a new claude, but it does fire for a change to the folder
+# holding the link.
+@test "the updater runs restart --if-updated whenever the folder holding claude changes" {
   serve dotfiles >/dev/null
   plist=$(agents)/$UPDATER.plist
-  [ "$(plutil -extract ProgramArguments json -o - "$plist" | jq -r 'join(" ")')" = "$HOME/.local/bin/claude-rc restart --all" ]
-  [ "$(plutil -extract WatchPaths json -o - "$plist" | jq -r '.[]')" = "$HOME/.local/bin/claude" ]
+  [ "$(plutil -extract ProgramArguments json -o - "$plist" | jq -r 'join(" ")')" = "$HOME/.local/bin/claude-rc restart --if-updated" ]
+  [ "$(plutil -extract WatchPaths json -o - "$plist" | jq -r '.[]')" = "$HOME/.local/bin" ]
 }
 
 @test "the label is the path under HOME with slashes and spaces turned into dashes" {
@@ -523,6 +526,53 @@ updater: loaded" ]
   [ "$status" -eq 0 ]
   [ "$(mutations | grep -c '^kickstart')" -eq 2 ]
   [[ $(mutations) != *"kickstart -k $DOMAIN/$UPDATER"* ]] || false
+}
+
+# kickstarts: how many servers launchd has been asked to restart so far.
+kickstarts() { mutations | grep -c '^kickstart' || true; }
+
+# update_claude: an update installs a new version and repoints ~/.local/bin/claude at it.
+update_claude() {
+  cp "$(readlink "$HOME/.local/bin/claude")" "$HOME/claude-next"
+  ln -sfn "$HOME/claude-next" "$HOME/.local/bin/claude"
+}
+
+@test "restart --if-updated restarts every server when nothing records which claude they run" {
+  serve alpha >/dev/null
+  serve beta >/dev/null
+  run claude-rc restart --if-updated
+  [ "$status" -eq 0 ]
+  [ "$(kickstarts)" -eq 2 ]
+}
+
+@test "restart --if-updated leaves the servers alone while claude still points at the file they were restarted onto" {
+  serve alpha >/dev/null
+  claude-rc restart --if-updated >/dev/null
+  before=$(kickstarts)
+  run claude-rc restart --if-updated
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(kickstarts)" -eq "$before" ]
+}
+
+@test "restart --if-updated restarts every server once an update repoints claude" {
+  serve alpha >/dev/null
+  serve beta >/dev/null
+  claude-rc restart --if-updated >/dev/null
+  before=$(kickstarts)
+  update_claude
+  run claude-rc restart --if-updated
+  [ "$status" -eq 0 ]
+  [ "$(kickstarts)" -eq $((before + 2)) ]
+}
+
+@test "after restart --all, restart --if-updated has nothing to do" {
+  serve alpha >/dev/null
+  claude-rc restart --all >/dev/null
+  before=$(kickstarts)
+  run claude-rc restart --if-updated
+  [ "$status" -eq 0 ]
+  [ "$(kickstarts)" -eq "$before" ]
 }
 
 @test "restart skips a server that is not loaded, says so, and exits 1" {

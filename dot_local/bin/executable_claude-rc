@@ -19,6 +19,9 @@ typeset -r DOMAIN="gui/$(id -u)"
 typeset -r UPDATER_LABEL='com.bravely.claude-rc-updater'
 typeset -r UPDATER_PLIST="$AGENTS_DIR/$UPDATER_LABEL.plist"
 typeset -r UPDATER_PROGRAM="$HOME/.local/bin/claude-rc"
+# The claude file every server was last restarted onto, so the updater can tell a
+# new version from any other change in the folder it watches.
+typeset -r RESTARTED_ONTO="$HOME/.local/state/claude-rc/restarted-onto"
 # launchd starts agents with only /usr/bin:/bin:/usr/sbin:/sbin, which has neither
 # a Homebrew claude nor jq, so every agent gets this PATH.
 typeset -r AGENT_PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -31,7 +34,7 @@ usage() {
   cat <<EOF
 Usage: $PROGRAM ensure [DIR]
        $PROGRAM status
-       $PROGRAM restart [DIR | --all]
+       $PROGRAM restart [DIR | --all | --if-updated]
        $PROGRAM remove [DIR]
 
 Keep a Remote Control server running for the git checkout containing DIR
@@ -43,7 +46,9 @@ checkout; a submodule is served as itself.
            if its LaunchAgent differs from what this script writes now, or load
            it if it isn't loaded. Exits 1 if the server can't work or is failing.
   status   List every server and the updater, and what is wrong with each.
-  restart  Restart the repo's server, or every server with --all. Exits 1 if any
+  restart  Restart the repo's server, or every server with --all. With
+           --if-updated, restart every server only if claude now resolves to a
+           different file than at the last restart of them all. Exits 1 if any
            server it was asked to restart isn't loaded.
   remove   Stop the server and delete its LaunchAgent. DIR may be a repo that has
            since been deleted or moved. Removing the last one also removes the
@@ -51,9 +56,11 @@ checkout; a submodule is served as itself.
 
 Servers run 'claude remote-control --spawn=worktree --permission-mode auto', so
 each remote session gets its own worktree. Logs go to $LOGS_DIR.
-ensure also installs one updater agent per machine, which runs 'restart --all'
-whenever the claude binary changes: a server left on a version the updater has
-pruned still reports Ready, but every session it starts fails.
+ensure also installs one updater agent per machine, which runs
+'restart --if-updated' whenever the folder holding claude changes: a server left
+on a version Claude's updater has pruned still reports Ready, but every session
+it starts fails. It watches the folder because launchd never notices a watched
+symlink being repointed, which is how an update installs a new claude.
 
 A server can't answer prompts, so ensure refuses until both one-time prompts are
 done: run 'claude' in the repo once to trust it, and 'claude remote-control' in a
@@ -222,11 +229,11 @@ updater_plist() {
   <array>
     <string>$(xml "$UPDATER_PROGRAM")</string>
     <string>restart</string>
-    <string>--all</string>
+    <string>--if-updated</string>
   </array>
   <key>WatchPaths</key>
   <array>
-    <string>$(xml "$CLAUDE_BIN")</string>
+    <string>$(xml "${CLAUDE_BIN:h}")</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -343,9 +350,14 @@ cmd_status() {
 }
 
 cmd_restart() {
-  local label root skipped=false
+  local label root skipped=false all=false
   local -a labels
-  if [[ $1 == --all ]]; then
+  if [[ $1 == --if-updated ]]; then
+    [[ -f $RESTARTED_ONTO && $(<$RESTARTED_ONTO) == ${CLAUDE_BIN:A} ]] && return 0
+    all=true
+  fi
+  if [[ $1 == --all || $all == true ]]; then
+    all=true
     local -a plists=($AGENTS_DIR/$LABEL_PREFIX.*.plist(N))
     labels=(${${plists:t}%.plist})
   else
@@ -364,6 +376,10 @@ cmd_restart() {
       skipped=true
     fi
   done
+  if [[ $all == true ]]; then
+    mkdir -p "${RESTARTED_ONTO:h}"
+    print -r -- "${CLAUDE_BIN:A}" >"$RESTARTED_ONTO"
+  fi
   [[ $skipped == false ]]
 }
 
