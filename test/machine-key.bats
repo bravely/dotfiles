@@ -187,6 +187,32 @@ api -X DELETE user/ssh_signing_keys/401" ]
   [ -z "$(stub gh calls | grep -- '-X DELETE')" ]
 }
 
+@test "add: says so when GitHub keeps one of the keys it made, and still deletes the other" {
+  github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  stub gh fail 'api -X DELETE user/keys/' 1 'gh: HTTP 502'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete the key from GitHub"* ]] || false
+  stub gh calls | grep -qxF 'api -X DELETE user/ssh_signing_keys/401'
+}
+
+@test "add: says so when it can't read GitHub's key lists to delete its key" {
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  stub gh route-fails user/keys
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete the key from GitHub"* ]] || false
+}
+
+@test "add on a Mac: says so when it can't find its key in the Secure Enclave to delete it" {
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  stub sc_auth fail list-ctk-identities 1 'sc_auth: error'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete github-$ENTRY from the Secure Enclave"* ]] || false
+}
+
 @test "add: refuses a machine that already has an unrevoked key, and touches nothing" {
   with_entry "$HOST-2026-11-01" "$HOST" "sk-ecdsa-sha2-nistp256@openssh.com AAAAold"
   run machine-key add
@@ -287,6 +313,17 @@ api -X DELETE user/ssh_signing_keys/202" ]
   [ "$status" -eq 1 ]
   [[ $output == *"1Password isn't signed in"*"op signin"* ]] || false
   [ -z "$(stub gh calls)" ]
+  [ "$(entry nerv-2026-11-01 | jq -r 'has("revoked")')" = false ]
+}
+
+@test "revoke: still deletes the signing key when GitHub refuses the login key's delete, and fails" {
+  with_entry nerv-2026-11-01 nerv "sk-ecdsa-sha2-nistp256@openssh.com AAAAnerv"
+  github_has_nerv_and_shared_keys
+  stub gh fail 'api -X DELETE user/keys/' 1 'gh: HTTP 502'
+  run machine-key revoke nerv
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete nerv's key from GitHub"* ]] || false
+  stub gh calls | grep -qxF 'api -X DELETE user/ssh_signing_keys/202'
   [ "$(entry nerv-2026-11-01 | jq -r 'has("revoked")')" = false ]
 }
 

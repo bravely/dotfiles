@@ -82,14 +82,16 @@ valid_to() {
 
 # delete_github_keys PUBLIC_KEY: deletes the key from GitHub, for login and for
 # signing. Matched by the key itself, not the title, so nothing else titled the same
-# goes.
+# goes. Tries every list and delete, and fails if any of them did.
 delete_github_keys() {
-  local endpoint id
+  local endpoint ids id failed=0
   for endpoint in user/keys user/ssh_signing_keys; do
-    for id in $(gh api "$endpoint" --jq ".[] | select(.key == \"$1\") | .id"); do
-      gh api -X DELETE "$endpoint/$id"
+    ids=$(gh api "$endpoint" --jq ".[] | select(.key == \"$1\") | .id") || { failed=1; continue; }
+    for id in $ids; do
+      gh api -X DELETE "$endpoint/$id" || failed=1
     done
   done
+  return "$failed"
 }
 
 # What add has made so far, for undo_add: a Secure Enclave label, a key file under
@@ -105,13 +107,19 @@ undo_add() {
     delete_github_keys "$registered_key" ||
       echo "machine-key: couldn't delete the key from GitHub; see gh ssh-key list" >&2
   fi
-  if [ -n "$made_key_file" ]; then rm -f "$HOME/$made_key_file" "$HOME/$made_key_file.pub"; fi
+  if [ -n "$made_key_file" ]; then
+    rm -f "$HOME/$made_key_file" "$HOME/$made_key_file.pub" ||
+      echo "machine-key: couldn't delete ~/$made_key_file" >&2
+  fi
   if [ -n "$made_label" ]; then
-    local hash
-    for hash in $(sc_auth list-ctk-identities | awk -v l="$made_label" '$4 == l { print $2 }'); do
-      sc_auth delete-ctk-identity -h "$hash" ||
-        echo "machine-key: couldn't delete $made_label from the Secure Enclave; see sc_auth list-ctk-identities" >&2
-    done
+    local hashes hash enclave_kept=false
+    if hashes=$(sc_auth list-ctk-identities | awk -v l="$made_label" '$4 == l { print $2 }'); then
+      for hash in $hashes; do sc_auth delete-ctk-identity -h "$hash" || enclave_kept=true; done
+    else
+      enclave_kept=true
+    fi
+    [ "$enclave_kept" = false ] ||
+      echo "machine-key: couldn't delete $made_label from the Secure Enclave; see sc_auth list-ctk-identities" >&2
   fi
 }
 
@@ -193,7 +201,8 @@ revoke() {
   today=$(date +%F)
   require_op
   with_admin_scopes
-  delete_github_keys "$public_key"
+  delete_github_keys "$public_key" ||
+    die "couldn't delete $machine's key from GitHub; see gh ssh-key list. Nothing else changed."
   op item edit "SSH key — $machine" --tags machine-key,revoked "revoked[text]=$today"
   # The entry stays, dated: allowed_signers keeps trusting what it signed before today.
   local file
