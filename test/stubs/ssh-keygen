@@ -9,12 +9,16 @@
 #   -w PROVIDER -K -N ''               writes id_ecdsa_sk_rk_LABEL and its .pub into the
 #                                      working directory for every identity sc_auth's stub
 #                                      holds, as the real one downloads every key the
-#                                      Secure Enclave has
+#                                      Secure Enclave has. It asks for the authenticator's
+#                                      PIN first: through SSH_ASKPASS when
+#                                      SSH_ASKPASS_REQUIRE=force, at the terminal otherwise
 #   -t ed25519 -N '' -C COMMENT -f F   writes a fake private key at F and its .pub
 #   -l -f F                            prints a fingerprint line for F
 #
 # Verbs for tests:
 #   providers     the SSH_SK_PROVIDER of each call, one per line ("-" when unset)
+#   pins          how each -K call got its PIN, one per line: "askpass:" and what the
+#                 askpass program printed, or "terminal" when it would have asked there
 
 # shellcheck source=stub.sh
 . "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
@@ -25,6 +29,11 @@ behave() {
     '-Y sign'|'-Y verify') return 0 ;;
     "-w ${2-}")
       [ "$#" -eq 5 ] && [ "$3" = -K ] && [ "$4" = -N ] && [ -z "$5" ] || stub_unexpected "$@"
+      if [ "${SSH_ASKPASS_REQUIRE-}" = force ]; then
+        echo "askpass:$("$SSH_ASKPASS" 'Enter PIN for authenticator: ')" >>"$STUB_DIR/pins"
+      else
+        echo terminal >>"$STUB_DIR/pins"
+      fi
       local label
       while IFS=$'\t' read -r label _; do
         echo "handle for $label" >"id_ecdsa_sk_rk_$label"
@@ -45,6 +54,7 @@ behave() {
 ctl() {
   case $1 in
     providers) cat "$STUB_DIR/providers" 2>/dev/null || true ;;
+    pins) cat "$STUB_DIR/pins" 2>/dev/null || true ;;
     *) echo "stub ssh-keygen: unknown verb: $1" >&2; return 2 ;;
   esac
 }
