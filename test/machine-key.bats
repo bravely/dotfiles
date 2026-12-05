@@ -103,6 +103,40 @@ field() { stub op sent | jq -r --arg l "$1" '.fields[] | select(.label == $l) | 
   [ "$(stub op sent | jq '[.fields[] | select(.type == "SSHKEY")] | length')" -eq 0 ]
 }
 
+# GitHub already holds this run's new key, as a run that registered it and then failed
+# would leave it.
+github_has_new_key() {
+  stub gh route user/keys <<JSON
+[{"id": 301, "key": "$1", "title": "$HOST"}]
+JSON
+  stub gh route user/ssh_signing_keys <<JSON
+[{"id": 401, "key": "$1", "title": "$HOST"}]
+JSON
+}
+
+@test "add on a Mac: when 1Password turns the item away, takes back the key it made, here and on GitHub, so a rerun starts clean" {
+  github_has_new_key "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY"
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ -z "$(stub sc_auth labels)" ]
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY.pub" ] || false
+  [ "$(stub gh calls | grep -- '-X DELETE')" = "api -X DELETE user/keys/301
+api -X DELETE user/ssh_signing_keys/401" ]
+  [ "$(stub gh calls | tail -1)" = 'auth refresh -h github.com -s read:public_key\,read:ssh_signing_key\,read:gpg_key -r admin:public_key\,admin:ssh_signing_key' ]
+  [ "$(active_key)" = '{}' ]
+}
+
+@test "add on a Mac: when GitHub turns the key away, takes back the Secure Enclave key, and leaves other keys alone" {
+  stub sc_auth identity github-other-2026-01-01
+  stub gh fail 'ssh-key add' 1 'key is already in use'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ "$(stub sc_auth labels)" = github-other-2026-01-01 ]
+  [ ! -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ] || false
+}
+
 @test "add: refuses a machine that already has an unrevoked key, and touches nothing" {
   with_entry "$HOST-2026-11-01" "$HOST" "sk-ecdsa-sha2-nistp256@openssh.com AAAAold"
   run machine-key add
@@ -140,6 +174,15 @@ field() { stub op sent | jq -r --arg l "$1" '.fields[] | select(.label == $l) | 
 }
 
 # entry NAME: the entry NAME from the source's data, as JSON.
+@test "add on WSL: when 1Password turns the item away, deletes the key file it made" {
+  stub uname wsl
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ ! -e "$HOME/.ssh/id_ed25519_github-$ENTRY" ] || false
+  [ ! -e "$HOME/.ssh/id_ed25519_github-$ENTRY.pub" ] || false
+}
+
 entry() { in_sandbox chezmoi data --format json | jq -c --arg n "$1" '.machineKeys[$n]'; }
 
 # The account's keys on GitHub: nerv's own key, plus one that is someone else's
