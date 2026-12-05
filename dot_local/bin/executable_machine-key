@@ -95,14 +95,18 @@ delete_github_keys() {
 }
 
 # What add has made so far, for undo_add: a Secure Enclave label, a key file under
-# $HOME, a public key registered on GitHub. add_finished is true once the entry is
+# $HOME, a public key registered on GitHub, a 1Password item's ID. add_finished is true once the entry is
 # written, after which nothing is taken back.
-made_label='' made_key_file='' registered_key='' add_finished=false
+made_label='' made_key_file='' registered_key='' made_item='' add_finished=false
 
 # Takes back what a failed add made, so a rerun starts clean. Each step runs whether
 # or not the one before it worked, and says so when it can't.
 undo_add() {
   echo "machine-key: add failed; taking back what it made" >&2
+  if [ -n "$made_item" ]; then
+    op item delete "$made_item" ||
+      echo "machine-key: couldn't delete 1Password item $made_item" >&2
+  fi
   if [ -n "$registered_key" ]; then
     delete_github_keys "$registered_key" ||
       echo "machine-key: couldn't delete the key from GitHub; see gh ssh-key list" >&2
@@ -178,12 +182,14 @@ add() {
       text_field 'valid to' "$(valid_to "$label" || die "the Secure Enclave has no key labelled $label")"
     fi
   )
+  local item
   if [ "$secure" = true ]; then
-    jq -s --arg t "SSH key — $host" '{title: $t, category: "SECURE_NOTE", fields: .}' <<<"$fields"
+    item=$(jq -s --arg t "SSH key — $host" '{title: $t, category: "SECURE_NOTE", fields: .}' <<<"$fields")
   else
-    jq -s --arg t "SSH key — $host" --rawfile k "$HOME/$key_file" \
-      '{title: $t, category: "SSH_KEY", fields: ([{id: "private_key", label: "private key", type: "SSHKEY", value: $k}] + .)}' <<<"$fields"
-  fi | op item create --tags machine-key -
+    item=$(jq -s --arg t "SSH key — $host" --rawfile k "$HOME/$key_file" \
+      '{title: $t, category: "SSH_KEY", fields: ([{id: "private_key", label: "private key", type: "SSHKEY", value: $k}] + .)}' <<<"$fields")
+  fi
+  made_item=$(op item create --tags machine-key --format json - <<<"$item" | jq -r .id)
 
   write_entry "$entry" "$host" "$public_key" "$key_file" "$secure" "$today"
   add_finished=true

@@ -92,7 +92,7 @@ field() { stub op sent | jq -r --arg l "$1" '.fields[] | select(.label == $l) | 
 @test "add on a Mac: records the key in 1Password as an inventory note, since the key itself can't leave the machine" {
   run machine-key add
   [ "$status" -eq 0 ]
-  [ "$(stub op calls | tail -1)" = "item create --tags machine-key -" ]
+  [ "$(stub op calls | tail -1)" = "item create --tags machine-key --format json -" ]
   [ "$(stub op sent | jq -r .title)" = "SSH key — $HOST" ]
   [ "$(stub op sent | jq -r .category)" = SECURE_NOTE ]
   [ "$(field 'public key')" = "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY" ]
@@ -185,6 +185,21 @@ api -X DELETE user/ssh_signing_keys/401" ]
   [ "$(stub sc_auth labels)" = "github-$ENTRY" ]
   [ -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ]
   [ -z "$(stub gh calls | grep -- '-X DELETE')" ]
+}
+
+@test "add: when writing its entry fails, deletes the 1Password item it made, so a rerun doesn't make a second" {
+  chmod a-w "$SANDBOX/source/.chezmoidata/machine-keys.toml"
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ "$(stub op calls | tail -1)" = "item delete item-1" ]
+}
+
+@test "add: says so when 1Password keeps the item it made" {
+  chmod a-w "$SANDBOX/source/.chezmoidata/machine-keys.toml"
+  stub op fail 'item delete' 1 '[ERROR] vault is locked'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [[ $output == *"couldn't delete 1Password item item-1"* ]] || false
 }
 
 @test "add: says so when GitHub keeps one of the keys it made, and still deletes the other" {
