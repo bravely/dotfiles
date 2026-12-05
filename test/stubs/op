@@ -5,6 +5,7 @@
 #   item create ...      succeeds; a trailing `-` reads the item's JSON from stdin,
 #                        captured for `sent`
 #   item edit ITEM ...   succeeds
+#   whoami               succeeds: an account is signed in
 #
 # Assignment statements and titles show in `calls`, which is how a test checks that a
 # secret never reached a command line.
@@ -17,6 +18,7 @@ behave() {
     'item create')
       [ "${!#}" != - ] || stub_capture_stdin ;;
     'item edit') return 0 ;;
+    'whoami ') [ "$#" -eq 1 ] || stub_unexpected "$@" ;;
     *) stub_unexpected "$@" ;;
   esac
 }

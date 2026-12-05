@@ -86,7 +86,7 @@ field() { stub op sent | jq -r --arg l "$1" '.fields[] | select(.label == $l) | 
 @test "add on a Mac: records the key in 1Password as an inventory note, since the key itself can't leave the machine" {
   run machine-key add
   [ "$status" -eq 0 ]
-  [ "$(stub op calls)" = "item create --tags machine-key -" ]
+  [ "$(stub op calls | tail -1)" = "item create --tags machine-key -" ]
   [ "$(stub op sent | jq -r .title)" = "SSH key — $HOST" ]
   [ "$(stub op sent | jq -r .category)" = SECURE_NOTE ]
   [ "$(field 'public key')" = "sk-ecdsa-sha2-nistp256@openssh.com AAAAgithub-$ENTRY" ]
@@ -105,6 +105,15 @@ field() { stub op sent | jq -r --arg l "$1" '.fields[] | select(.label == $l) | 
   [ -z "$(stub gh calls)" ]
   [ -z "$(stub sc_auth calls)" ]
   [ -z "$(stub op calls)" ]
+}
+
+@test "add: stops before making anything when 1Password isn't signed in, since the run can't finish without it" {
+  stub op fail whoami 1 '[ERROR] account is not signed in'
+  run machine-key add
+  [ "$status" -eq 1 ]
+  [[ $output == *"1Password isn't signed in"*"op signin"* ]] || false
+  [ -z "$(stub gh calls)" ]
+  [ -z "$(stub sc_auth calls)" ]
 }
 
 @test "add on WSL: makes an ed25519 key file and hands its private half to 1Password on stdin, never a command line" {
@@ -157,7 +166,7 @@ api -X DELETE user/ssh_signing_keys/202" ]
   [ "$(entry nerv-2026-11-01 | jq -r .revoked)" = "$TODAY" ]
   [ "$(entry nerv-2026-11-01 | jq -r .publicKey)" = "sk-ecdsa-sha2-nistp256@openssh.com AAAAnerv" ]
   expected=$(in_sandbox bash -c 'printf "%q " "$@"' _ item edit "SSH key — nerv" --tags machine-key,revoked "revoked[text]=$TODAY")
-  [ "$(stub op calls)" = "${expected% }" ]
+  [ "$(stub op calls | tail -1)" = "${expected% }" ]
 }
 
 @test "revoke: refuses a machine with no unrevoked key, and touches nothing" {
@@ -170,6 +179,16 @@ api -X DELETE user/ssh_signing_keys/202" ]
   done
   [ -z "$(stub gh calls)" ]
   [ -z "$(stub op calls)" ]
+}
+
+@test "revoke: stops before touching GitHub when 1Password isn't signed in" {
+  with_entry nerv-2026-11-01 nerv "sk-ecdsa-sha2-nistp256@openssh.com AAAAnerv"
+  stub op fail whoami 1 '[ERROR] account is not signed in'
+  run machine-key revoke nerv
+  [ "$status" -eq 1 ]
+  [[ $output == *"1Password isn't signed in"*"op signin"* ]] || false
+  [ -z "$(stub gh calls)" ]
+  [ "$(entry nerv-2026-11-01 | jq -r 'has("revoked")')" = false ]
 }
 
 @test "revoke: drops the admin scopes even when GitHub refuses a delete" {
