@@ -69,14 +69,6 @@ run_update() {
   printf '%s\n' "$stderr" >&2
 }
 
-@test "a plain git checkout is fast-forwarded to upstream's main" {
-  plain_checkout
-  publish two
-  run_update
-  [ "$status" -eq 0 ]
-  [ "$(marker)" = two ]
-}
-
 @test "a plain git checkout that has diverged fails, so the apply fails, and keeps its own commit" {
   plain_checkout
   printf 'mine\n' >"$JAKE_MODE/marker"
@@ -85,28 +77,6 @@ run_update() {
   run_update
   [ "$status" -ne 0 ]
   [ "$(marker)" = mine ]
-}
-
-@test "a colocated jj checkout with an empty working copy moves onto upstream's main" {
-  colocated_checkout
-  publish three
-  run_update
-  [ "$status" -eq 0 ]
-  [ "$(marker)" = three ]
-  [ "$(jake_mode_jj log --no-graph -r @- -T commit_id)" = "$(upstream_main)" ]
-}
-
-@test "a colocated jj checkout with edits is fetched but left where it is, with one line saying why, and the apply passes" {
-  colocated_checkout
-  printf 'mine\n' >"$JAKE_MODE/marker"
-  before=$(jake_mode_jj log --no-graph -r @- -T commit_id)
-  publish three
-  run_update
-  [ "$status" -eq 0 ]
-  [ "$(marker)" = mine ]
-  [ "$(jake_mode_jj log --no-graph -r @- -T commit_id)" = "$before" ]
-  [ "$(jake_mode_jj log --no-graph -r main@origin -T commit_id)" = "$(upstream_main)" ]
-  [ "$(grep -c '^jake-mode: not moved to main@origin, because its working copy has changes or a description$' <<<"$stderr")" -eq 1 ]
 }
 
 @test "a colocated jj checkout whose empty working copy has a description is left where it is too" {
@@ -162,7 +132,7 @@ an_hour_later() {
   [ "$(cat "$HOME/link.saw")" = two ]
 }
 
-@test "an hour later, an apply moves a colocated jj checkout, which a git pull cannot update, before it links it" {
+@test "an hour later, an apply moves a colocated jj checkout with an empty working copy, which a git pull cannot update, onto upstream's main before it links it" {
   colocated_checkout
   apply
   publish three
@@ -170,19 +140,24 @@ an_hour_later() {
   apply
   [ "$status" -eq 0 ]
   [ "$(marker)" = three ]
+  [ "$(jake_mode_jj log --no-graph -r @- -T commit_id)" = "$(upstream_main)" ]
   [ "$(cat "$HOME/link.saw")" = three ]
 }
 
-@test "an hour later, an apply leaves a colocated jj checkout with edits where it is, and still links it" {
+@test "an hour later, an apply fetches a colocated jj checkout with edits but leaves it where it is, with one line saying why, and still links it" {
   colocated_checkout
   apply
   printf 'mine\n' >"$JAKE_MODE/marker"
+  before=$(jake_mode_jj log --no-graph -r @- -T commit_id)
   publish three
   an_hour_later
   apply
   [ "$status" -eq 0 ]
+  [ "$(marker)" = mine ]
+  [ "$(jake_mode_jj log --no-graph -r @- -T commit_id)" = "$before" ]
+  [ "$(jake_mode_jj log --no-graph -r main@origin -T commit_id)" = "$(upstream_main)" ]
+  [ "$(grep -c '^jake-mode: not moved to main@origin, because its working copy has changes or a description$' <<<"$stderr")" -eq 1 ]
   [ "$(cat "$HOME/link.saw")" = mine ]
-  [[ $stderr == *"jake-mode: not moved to main@origin"* ]] || false
 }
 
 @test "a second apply within the same hour does not fetch again" {
