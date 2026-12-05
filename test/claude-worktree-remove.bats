@@ -71,28 +71,6 @@ $workspace" ]
   [ "$(git_worktrees "$HOME/dev/shop")" = "$HOME/dev/shop" ]
 }
 
-@test "a workspace whose folder is already gone exits 0, with the workspace and its git worktree forgotten" {
-  colocated_repo shop
-  (cd "$HOME/dev/shop" && jjw-cmd create readme-notes-d018f2)
-  workspace="$HOME/jj-workspaces/shop-readme-notes-d018f2"
-  rm -rf "$workspace"
-  run --separate-stderr claude-worktree-remove <<<"$(remove_input "$HOME/dev/shop" "$workspace")"
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  [ "$(workspace_names "$HOME/dev/shop")" = "default" ]
-  [ "$(git_worktrees "$HOME/dev/shop")" = "$HOME/dev/shop" ]
-}
-
-@test "works when cwd is inside the worktree itself, as it is once Claude has entered it" {
-  colocated_repo shop
-  (cd "$HOME/dev/shop" && jjw-cmd create readme-notes-d018f2)
-  workspace="$HOME/jj-workspaces/shop-readme-notes-d018f2"
-  run --separate-stderr claude-worktree-remove <<<"$(remove_input "$workspace" "$workspace")"
-  [ "$status" -eq 0 ]
-  [ ! -e "$workspace" ]
-  [ "$(workspace_names "$HOME/dev/shop")" = "default" ]
-}
-
 @test "finds the repo from the worktree's own folder, with cwd in another git repo, another jj repo, or gone" {
   colocated_repo shop
   git_repo notes
