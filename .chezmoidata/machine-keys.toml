@@ -11,3 +11,10 @@
 #
 # A machine with no entry, or a revoked one, signs with the shared key in 1Password.
 [machineKeys]
+
+[machineKeys."misato-2026-12-05"]
+machine = "misato"
+publicKey = "sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBFkqsBv/aFODApEQ7HMxQj9TUVeU+0/7hEIHyz2aq5tqvF+g09io6hqcU+E6Z/ImeXPu2iSnRzmZHPikLUtiLVEAAAAEc3NoOg=="
+keyFile = ".ssh/id_ecdsa_sk_rk_github-misato-2026-12-05"
+secureEnclave = true
+created = "2026-12-05"
