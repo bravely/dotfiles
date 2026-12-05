@@ -1,0 +1,17 @@
+{{- $key := includeTemplate "machine-key.json" . | fromJson -}}
+{{- if $key }}
+# This machine's own key reaches GitHub without 1Password, so a push works unattended
+# (docs/adr/0003-commit-signing.md.age). ssh takes the first value it finds for each
+# option, so this block sits above Host *.
+Host github.com
+  IdentityFile {{ joinPath .chezmoi.homeDir $key.keyFile }}
+  IdentitiesOnly yes
+  IdentityAgent none
+{{-   if $key.secureEnclave }}
+  SecurityKeyProvider /usr/lib/ssh-keychain.dylib
+{{-   end }}
+
+{{ end -}}
+# Every other host gets its keys from 1Password's agent.
+Host *
+  IdentityAgent "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"

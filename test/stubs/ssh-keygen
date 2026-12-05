@@ -1,0 +1,52 @@
+#!/bin/bash
+# Stand-in for OpenSSH's ssh-keygen, for ssh-keygen-sk and machine-key.
+#
+# Every call also records the SSH_SK_PROVIDER it ran with, the setting that tells
+# ssh-keygen where the Secure Enclave's library is.
+#
+# Modelled calls:
+#   -Y sign|verify ...                 succeeds and prints nothing
+#   -w PROVIDER -K -N ''               writes id_ecdsa_sk_rk_LABEL and its .pub into the
+#                                      working directory for every identity sc_auth's stub
+#                                      holds, as the real one downloads every key the
+#                                      Secure Enclave has
+#   -t ed25519 -N '' -C COMMENT -f F   writes a fake private key at F and its .pub
+#   -l -f F                            prints a fingerprint line for F
+#
+# Verbs for tests:
+#   providers     the SSH_SK_PROVIDER of each call, one per line ("-" when unset)
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  echo "${SSH_SK_PROVIDER--}" >>"$STUB_DIR/providers"
+  case "${1-} ${2-}" in
+    '-Y sign'|'-Y verify') return 0 ;;
+    "-w ${2-}")
+      [ "$#" -eq 5 ] && [ "$3" = -K ] && [ "$4" = -N ] && [ -z "$5" ] || stub_unexpected "$@"
+      local label
+      while IFS=$'\t' read -r label _; do
+        echo "handle for $label" >"id_ecdsa_sk_rk_$label"
+        echo "sk-ecdsa-sha2-nistp256@openssh.com AAAA$label ssh:" >"id_ecdsa_sk_rk_$label.pub"
+        echo "Saved ECDSA-SK key ssh: to id_ecdsa_sk_rk_$label"
+      done <"$STUB_STATE/sc_auth/identities" 2>/dev/null ;;
+    '-t ed25519')
+      [ "$#" -eq 8 ] && [ "$3" = -N ] && [ -z "$4" ] && [ "$5" = -C ] && [ "$7" = -f ] || stub_unexpected "$@"
+      printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-%s\n-----END OPENSSH PRIVATE KEY-----\n' "$6" >"$8"
+      echo "ssh-ed25519 AAAAgen-$6 $6" >"$8.pub" ;;
+    '-l -f')
+      [ "$#" -eq 3 ] || stub_unexpected "$@"
+      echo "256 SHA256:fp-${3##*/} comment (KEY)" ;;
+    *) stub_unexpected "$@" ;;
+  esac
+}
+
+ctl() {
+  case $1 in
+    providers) cat "$STUB_DIR/providers" 2>/dev/null || true ;;
+    *) echo "stub ssh-keygen: unknown verb: $1" >&2; return 2 ;;
+  esac
+}
+
+stub_main ssh-keygen "$@"

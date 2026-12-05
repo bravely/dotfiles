@@ -1,0 +1,24 @@
+#!/bin/bash
+# Stand-in for the 1Password CLI, for machine-key.
+#
+# Modelled calls:
+#   item create ...      succeeds; a trailing `-` reads the item's JSON from stdin,
+#                        captured for `sent`
+#   item edit ITEM ...   succeeds
+#
+# Assignment statements and titles show in `calls`, which is how a test checks that a
+# secret never reached a command line.
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  case "${1-} ${2-}" in
+    'item create')
+      [ "${!#}" != - ] || stub_capture_stdin ;;
+    'item edit') return 0 ;;
+    *) stub_unexpected "$@" ;;
+  esac
+}
+
+stub_main op "$@"

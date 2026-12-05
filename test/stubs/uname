@@ -1,0 +1,28 @@
+#!/bin/bash
+# Stand-in for uname, for machine-key, which picks the kind of key by the system it
+# runs on. A Mac unless a test says otherwise.
+#
+# Modelled calls: `uname -s` and `uname -r`.
+#
+# Verbs for tests:
+#   wsl     from now on this is Linux under WSL2
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  case "$*" in
+    -s) if [ -e "$STUB_DIR/wsl" ]; then echo Linux; else echo Darwin; fi ;;
+    -r) if [ -e "$STUB_DIR/wsl" ]; then echo 6.6.87.2-microsoft-standard-WSL2; else echo 25.2.0; fi ;;
+    *) stub_unexpected "$@" ;;
+  esac
+}
+
+ctl() {
+  case $1 in
+    wsl) : >"$STUB_DIR/wsl" ;;
+    *) echo "stub uname: unknown verb: $1" >&2; return 2 ;;
+  esac
+}
+
+stub_main uname "$@"

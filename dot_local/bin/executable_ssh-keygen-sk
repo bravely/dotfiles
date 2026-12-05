@@ -1,0 +1,7 @@
+#!/bin/sh
+# ssh-keygen with the Mac's Secure Enclave as its security key provider: the program
+# git and jj sign through when this machine's key lives in the Secure Enclave.
+# ssh-keygen reads the provider only from SSH_SK_PROVIDER, and git and jj can't set
+# a variable for the program they run, so this sets it. Why the key lives there:
+# docs/adr/0003-commit-signing.md.age (encrypted; see docs/agents/domain.md).
+SSH_SK_PROVIDER=/usr/lib/ssh-keychain.dylib exec ssh-keygen "$@"

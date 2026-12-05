@@ -1,0 +1,13 @@
+# Each machine's own key for signing commits and pushing to GitHub, unattended, one
+# entry per key, named <machine>-<created>. `machine-key add` writes an entry and
+# `machine-key revoke` dates it; the why is in docs/adr/0003-commit-signing.md.age.
+#
+#   machine        the hostname that signs with it; at most one unrevoked entry each
+#   publicKey      the key as GitHub and allowed_signers see it
+#   keyFile        under $HOME: a Secure Enclave handle on a Mac, the key itself on WSL
+#   secureEnclave  signs through ssh-keygen-sk and Apple's ssh-keychain.dylib
+#   created        YYYY-MM-DD
+#   revoked        YYYY-MM-DD, once revoked: signatures from then on stop verifying
+#
+# A machine with no entry, or a revoked one, signs with the shared key in 1Password.
+[machineKeys]

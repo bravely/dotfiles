@@ -7,3 +7,7 @@ test
 # The stored SoundSource settings, encrypted, and the recipient they are encrypted to.
 # run_after_soundsource.sh.tmpl reads them; they are never copied into $HOME as files.
 soundsource
+{{- if ne .chezmoi.os "darwin" }}
+# ~/.ssh/config joins on WSL with that machine's own key; until then it stays as it is.
+.ssh/config
+{{- end }}

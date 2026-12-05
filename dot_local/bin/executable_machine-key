@@ -1,0 +1,177 @@
+#!/bin/bash
+#
+# machine-key -- give this machine its own key to sign commits and push to GitHub
+# unattended, revoke a machine's key, and warn before a Secure Enclave key's date.
+# Why it works the way it does: docs/adr/0003-commit-signing.md.age (encrypted; see
+# docs/agents/domain.md).
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: machine-key add
+       machine-key revoke MACHINE
+       machine-key check
+
+add      Makes this machine's key: in the Secure Enclave on a Mac, a key file on WSL.
+         Registers it on GitHub for login and signing, titled with the machine's name,
+         records it in 1Password as "SSH key — MACHINE", and writes its entry into the
+         chezmoi source's .chezmoidata/machine-keys.toml. Commit that, then
+         `chezmoi apply`. Refuses a machine that already has an unrevoked key.
+revoke   Deletes MACHINE's key from GitHub, marks its 1Password item revoked, and dates
+         its entry, so signatures it makes from today stop verifying.
+check    Warns when this Mac's key is within 30 days of the date sc_auth gives it.
+EOF
+}
+
+die() { echo "machine-key: $*" >&2; exit 1; }
+
+PROVIDER=/usr/lib/ssh-keychain.dylib
+
+host() { chezmoi execute-template '{{ .chezmoi.hostname }}'; }
+
+# GitHub's admin scopes for SSH and signing keys, held only while a run needs them: a
+# token that keeps them lets anything running as me add a key of its own to my
+# account. Granting and dropping each take a browser sign-in. The read scopes stay.
+ADMIN_SCOPES=admin:public_key,admin:ssh_signing_key
+READ_SCOPES=read:public_key,read:ssh_signing_key,read:gpg_key
+drop_admin_scopes() { gh auth refresh -h github.com -s "$READ_SCOPES" -r "$ADMIN_SCOPES"; }
+with_admin_scopes() {
+  gh auth refresh -h github.com -s "$ADMIN_SCOPES"
+  trap drop_admin_scopes EXIT
+}
+
+# The data file this run writes entries into, in the chezmoi source.
+data_file() { echo "$(chezmoi source-path)/.chezmoidata/machine-keys.toml"; }
+
+# write_entry NAME MACHINE PUBLIC_KEY KEY_FILE SECURE_ENCLAVE CREATED
+write_entry() {
+  printf '\n[machineKeys."%s"]\nmachine = "%s"\npublicKey = "%s"\nkeyFile = "%s"\nsecureEnclave = %s\ncreated = "%s"\n' \
+    "$@" >>"$(data_file)"
+}
+
+# This machine's unrevoked entry, as the templates pick it: JSON, {} when it has none.
+active_key() { chezmoi execute-template '{{ includeTemplate "machine-key.json" . }}'; }
+
+# secure_enclave_key LABEL: makes LABEL in the Secure Enclave, non-exportable and with
+# no Touch ID, and puts its handle at ~/.ssh/id_ecdsa_sk_rk_LABEL.
+secure_enclave_key() {
+  sc_auth create-ctk-identity -l "$1" -k p-256-ne -t none
+  # -K writes a handle for every key the Secure Enclave holds, so it runs somewhere
+  # empty and only this key's handle moves into ~/.ssh.
+  local scratch
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/machine-key.XXXXXX")
+  (cd "$scratch" && ssh-keygen -w "$PROVIDER" -K -N '' </dev/null >/dev/null)
+  mv "$scratch/id_ecdsa_sk_rk_$1" "$scratch/id_ecdsa_sk_rk_$1.pub" "$HOME/.ssh/"
+  rm -rf "$scratch"
+}
+
+# valid_to LABEL: the date sc_auth gives the Secure Enclave key LABEL, as YYYY-MM-DD.
+# Fails when the Secure Enclave holds no key LABEL.
+valid_to() {
+  local when
+  when=$(sc_auth list-ctk-identities | grep -F " $1 " | grep -oE '[0-9]+/[0-9]+/[0-9]+,' | tr -d ,) || return 1
+  [ -n "$when" ] || return 1
+  date -j -f %m/%d/%y "$when" +%F
+}
+
+# A 1Password item's text field, as JSON.
+text_field() { jq -n --arg l "$1" --arg v "$2" '{label: $l, type: "STRING", value: $v}'; }
+
+add() {
+  local host today entry label key_file secure pub public_key fingerprint
+  host=$(host)
+  [ "$(active_key)" = '{}' ] ||
+    die "$host already has a key. To replace it: machine-key revoke $host, then machine-key add"
+  today=$(date +%F)
+  entry=$host-$today
+  label=github-$entry
+  with_admin_scopes
+  mkdir -p "$HOME/.ssh"
+  if [ "$(uname -s)" = Darwin ]; then
+    secure=true
+    key_file=.ssh/id_ecdsa_sk_rk_$label
+    secure_enclave_key "$label"
+  else
+    secure=false
+    key_file=.ssh/id_ed25519_$label
+    ssh-keygen -t ed25519 -N '' -C "$host" -f "$HOME/$key_file" >/dev/null
+  fi
+  pub=$HOME/$key_file.pub
+  gh ssh-key add "$pub" --title "$host" --type authentication
+  gh ssh-key add "$pub" --title "$host" --type signing
+  public_key=$(cut -d' ' -f1,2 "$pub")
+  fingerprint=$(ssh-keygen -l -f "$pub" | cut -d' ' -f2)
+
+  # The item goes to op as JSON on stdin, so the private key on WSL never reaches a
+  # command line. A Mac's item is an inventory note: its key can't leave the machine.
+  local fields
+  fields=$(
+    text_field 'public key' "$public_key"
+    text_field fingerprint "$fingerprint"
+    text_field 'GitHub title' "$host"
+    text_field created "$today"
+    if [ "$secure" = true ]; then
+      text_field 'valid to' "$(valid_to "$label" || die "the Secure Enclave has no key labelled $label")"
+    fi
+  )
+  if [ "$secure" = true ]; then
+    jq -s --arg t "SSH key — $host" '{title: $t, category: "SECURE_NOTE", fields: .}' <<<"$fields"
+  else
+    jq -s --arg t "SSH key — $host" --rawfile k "$HOME/$key_file" \
+      '{title: $t, category: "SSH_KEY", fields: ([{id: "private_key", label: "private key", type: "SSHKEY", value: $k}] + .)}' <<<"$fields"
+  fi | op item create --tags machine-key -
+
+  write_entry "$entry" "$host" "$public_key" "$key_file" "$secure" "$today"
+  echo "$host now has its own key. Commit $(data_file), then chezmoi apply."
+}
+
+revoke() {
+  local machine=$1 today name public_key endpoint id
+  # MACHINE's unrevoked entry: its name, then its public key.
+  { read -r name && read -r public_key; } < <(
+    chezmoi data --format json | jq -r --arg m "$machine" '
+      [.machineKeys // {} | to_entries[] | select(.value.machine == $m and (.value | has("revoked") | not))]
+      | first // empty | .key, .value.publicKey'
+  ) || die "$machine has no unrevoked key"
+  today=$(date +%F)
+  with_admin_scopes
+  # Matched by the key itself, not the title, so nothing else titled MACHINE goes.
+  for endpoint in user/keys user/ssh_signing_keys; do
+    for id in $(gh api "$endpoint" --jq ".[] | select(.key == \"$public_key\") | .id"); do
+      gh api -X DELETE "$endpoint/$id"
+    done
+  done
+  op item edit "SSH key — $machine" --tags machine-key,revoked "revoked[text]=$today"
+  # The entry stays, dated: allowed_signers keeps trusting what it signed before today.
+  local file
+  file=$(data_file)
+  awk -v header="[machineKeys.\"$name\"]" -v line="revoked = \"$today\"" \
+    '{ print } $0 == header { print line }' "$file" >"$file.new"
+  mv "$file.new" "$file"
+  echo "Revoked $machine's key. Commit $file, then chezmoi apply on each machine."
+}
+
+# Warns, and never fails, so a chezmoi apply that runs it still finishes.
+check() {
+  local key host label until
+  key=$(active_key)
+  [ "$(jq -r '.secureEnclave // false' <<<"$key")" = true ] || return 0
+  host=$(host)
+  label=$(jq -r '.keyFile | sub(".*/id_ecdsa_sk_rk_"; "")' <<<"$key")
+  if ! until=$(valid_to "$label"); then
+    echo "machine-key: the Secure Enclave has no key labelled $label, so $host can't sign or push. Run machine-key revoke $host, then machine-key add." >&2
+    return 0
+  fi
+  if [[ ! $until > $(date -v+30d +%F) ]]; then
+    echo "machine-key: $host's key is valid until $until. Before then: machine-key revoke $host, then machine-key add." >&2
+  fi
+}
+
+case ${1-} in
+  add) [ "$#" -eq 1 ] || { usage >&2; exit 2; }; add ;;
+  revoke) [ "$#" -eq 2 ] || { usage >&2; exit 2; }; revoke "$2" ;;
+  check) [ "$#" -eq 1 ] || { usage >&2; exit 2; }; check ;;
+  -h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
