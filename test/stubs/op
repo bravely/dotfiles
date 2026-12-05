@@ -3,7 +3,9 @@
 #
 # Modelled calls:
 #   item create ...      succeeds; a trailing `-` reads the item's JSON from stdin,
-#                        captured for `sent`
+#                        captured for `sent`. With --format json it prints the new
+#                        item, {"id": "item-1"}
+#   item delete ID       succeeds
 #   item edit ITEM ...   succeeds
 #   whoami               succeeds: an account is signed in
 #
@@ -26,7 +28,9 @@ behave() {
   fi
   case "${1-} ${2-}" in
     'item create')
-      [ "${!#}" != - ] || stub_capture_stdin ;;
+      [ "${!#}" != - ] || stub_capture_stdin
+      case " $* " in *' --format json '*) echo '{"id": "item-1"}' ;; esac ;;
+    'item delete') [ "$#" -eq 3 ] || stub_unexpected "$@" ;;
     'item edit') return 0 ;;
     'whoami ') [ "$#" -eq 1 ] || stub_unexpected "$@" ;;
     *) stub_unexpected "$@" ;;
