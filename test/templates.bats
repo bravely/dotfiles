@@ -202,7 +202,14 @@ jjconfig() { in_sandbox JJ_CONFIG="$HOME/rendered.jj.toml" jj config get "$1" 2>
   [ "$(jjconfig signing.behavior)" = own ]
   [ "$(jjconfig signing.key)" = "$HOME/.ssh/id_ecdsa_sk_rk_github-tokyo-3" ]
   [ "$(jjconfig signing.backends.ssh.program)" = "$HOME/.local/bin/ssh-keygen-sk" ]
-  [ "$(jjconfig revsets.git-sign-on-push)" = "none()" ]
+}
+
+@test "jj config: a machine with its own key still signs at push what it wrote before it had one" {
+  chezmoi_config
+  for data in "$(as_machine tokyo-3 "$MAC_KEY")" "$(as_wsl_machine nerv "$WSL_KEY")"; do
+    render dot_config/jj/config.toml.tmpl --override-data "$data" >"$HOME/rendered.jj.toml"
+    [ "$(jjconfig revsets.git-sign-on-push)" = '~signed() & mine()' ]
+  done
 }
 
 @test "jj config: a WSL machine with its own key signs with plain ssh-keygen" {

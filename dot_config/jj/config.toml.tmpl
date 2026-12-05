@@ -44,10 +44,9 @@ log = "builtin_log() | ancestors(immutable_heads().., 4) | (divergent() & (mine(
 # into a branch, main is a closest ancestor too and would otherwise move along.
 bookmark-advance-to = "@-"
 bookmark-advance-from = "coalesce(heads(bookmarks() & ::to ~ ::trunk()), trunk())"
-{{- if not $key }}
-# Sign my unsigned commits as they're pushed (see [signing]).
+# Sign my unsigned commits as they're pushed (see [signing]). On a machine with
+# its own key this catches commits written before it had one.
 git-sign-on-push = "~signed() & mine()"
-{{- end }}
 
 [signing]
 backend = "ssh"
