@@ -14,9 +14,6 @@ UPDATE=run_onchange_after_jake-mode-update.sh.tmpl
 
 setup() {
   sandbox_init
-  # jj will not make commits without an identity.
-  in_sandbox jj config set --user user.name "Test User"
-  in_sandbox jj config set --user user.email test@dotfiles.test
   UPSTREAM=$HOME/upstream.git
   WORK=$HOME/upstream-work
   JAKE_MODE=$HOME/dev/jake-mode

@@ -9,13 +9,6 @@
 bats_require_minimum_version 1.5.0
 load harness
 
-setup() {
-  sandbox_init
-  # jj will not make commits without an identity.
-  in_sandbox jj config set --user user.name "Test User"
-  in_sandbox jj config set --user user.email test@dotfiles.test
-}
-
 claude-worktree-remove() { in_sandbox "$SUITE_HOME/.local/bin/claude-worktree-remove" "$@"; }
 
 # remove_input CWD WORKTREE_PATH: what Claude Code writes to the hook's stdin.
