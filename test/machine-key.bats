@@ -257,6 +257,45 @@ api -X DELETE user/ssh_signing_keys/401" ]
   [ "$(active_key)" = '{}' ]
 }
 
+# This machine's key from earlier today, already revoked: its entry, dated, and its
+# Secure Enclave key, which revoke leaves in place.
+revoked_today() {
+  with_entry "$ENTRY" "$HOST" "sk-ecdsa-sha2-nistp256@openssh.com AAAAold"
+  echo "revoked = \"$TODAY\"" >>"$SANDBOX/source/.chezmoidata/machine-keys.toml"
+  stub sc_auth identity "github-$ENTRY"
+  touch "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY.pub"
+}
+
+@test "add on a Mac: replacing a key the day it was made gives the new one names of its own" {
+  revoked_today
+  run machine-key add
+  [ "$status" -eq 0 ]
+  [ "$(active_key | jq -r .keyFile)" = ".ssh/id_ecdsa_sk_rk_github-$ENTRY-2" ]
+  [ "$(entry "$ENTRY" | jq -r .revoked)" = "$TODAY" ]
+  [ "$(stub sc_auth labels)" = "github-$ENTRY
+github-$ENTRY-2" ]
+}
+
+@test "add on a Mac: a failed replacement the day the key was made leaves the old key alone" {
+  revoked_today
+  stub op fail 'item create' 1 '[ERROR] vault is locked'
+  run machine-key add
+  [ "$status" -ne 0 ]
+  [ "$(stub sc_auth labels)" = "github-$ENTRY" ]
+  [ -e "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY" ]
+}
+
+@test "add on WSL: replacing a key the day it was made leaves the old key file alone" {
+  stub uname wsl
+  with_entry "$ENTRY" "$HOST" "ssh-ed25519 AAAAold"
+  echo "revoked = \"$TODAY\"" >>"$SANDBOX/source/.chezmoidata/machine-keys.toml"
+  echo old >"$HOME/.ssh/id_ed25519_github-$ENTRY"
+  run machine-key add
+  [ "$status" -eq 0 ]
+  [ "$(active_key | jq -r .keyFile)" = ".ssh/id_ed25519_github-$ENTRY-2" ]
+  [ "$(cat "$HOME/.ssh/id_ed25519_github-$ENTRY")" = old ]
+}
+
 @test "add: refuses a machine that already has an unrevoked key, and touches nothing" {
   with_entry "$HOST-2026-11-01" "$HOST" "sk-ecdsa-sha2-nistp256@openssh.com AAAAold"
   run machine-key add
