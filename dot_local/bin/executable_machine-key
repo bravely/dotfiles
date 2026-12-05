@@ -80,6 +80,40 @@ valid_to() {
   date -j -f %m/%d/%y "$when" +%F
 }
 
+# delete_github_keys PUBLIC_KEY: deletes the key from GitHub, for login and for
+# signing. Matched by the key itself, not the title, so nothing else titled the same
+# goes.
+delete_github_keys() {
+  local endpoint id
+  for endpoint in user/keys user/ssh_signing_keys; do
+    for id in $(gh api "$endpoint" --jq ".[] | select(.key == \"$1\") | .id"); do
+      gh api -X DELETE "$endpoint/$id"
+    done
+  done
+}
+
+# What add has made so far, for undo_add: a Secure Enclave label, a key file under
+# $HOME, a public key registered on GitHub.
+made_label='' made_key_file='' registered_key=''
+
+# Takes back what a failed add made, so a rerun starts clean. Each step runs whether
+# or not the one before it worked, and says so when it can't.
+undo_add() {
+  echo "machine-key: add failed; taking back what it made" >&2
+  if [ -n "$registered_key" ]; then
+    delete_github_keys "$registered_key" ||
+      echo "machine-key: couldn't delete the key from GitHub; see gh ssh-key list" >&2
+  fi
+  if [ -n "$made_key_file" ]; then rm -f "$HOME/$made_key_file" "$HOME/$made_key_file.pub"; fi
+  if [ -n "$made_label" ]; then
+    local hash
+    for hash in $(sc_auth list-ctk-identities | awk -v l="$made_label" '$4 == l { print $2 }'); do
+      sc_auth delete-ctk-identity -h "$hash" ||
+        echo "machine-key: couldn't delete $made_label from the Secure Enclave; see sc_auth list-ctk-identities" >&2
+    done
+  fi
+}
+
 # A 1Password item's text field, as JSON.
 text_field() { jq -n --arg l "$1" --arg v "$2" '{label: $l, type: "STRING", value: $v}'; }
 
@@ -93,20 +127,25 @@ add() {
   label=github-$entry
   require_op
   with_admin_scopes
+  # The admin scopes are still held while undo_add deletes from GitHub.
+  trap '[ "$?" -eq 0 ] || undo_add; drop_admin_scopes' EXIT
   mkdir -p "$HOME/.ssh"
   if [ "$(uname -s)" = Darwin ]; then
     secure=true
     key_file=.ssh/id_ecdsa_sk_rk_$label
+    made_label=$label made_key_file=$key_file
     secure_enclave_key "$label"
   else
     secure=false
     key_file=.ssh/id_ed25519_$label
+    made_key_file=$key_file
     ssh-keygen -t ed25519 -N '' -C "$host" -f "$HOME/$key_file" >/dev/null
   fi
   pub=$HOME/$key_file.pub
+  public_key=$(cut -d' ' -f1,2 "$pub")
+  registered_key=$public_key
   gh ssh-key add "$pub" --title "$host" --type authentication
   gh ssh-key add "$pub" --title "$host" --type signing
-  public_key=$(cut -d' ' -f1,2 "$pub")
   fingerprint=$(ssh-keygen -l -f "$pub" | cut -d' ' -f2)
 
   # The item goes to op as JSON on stdin, so the private key on WSL never reaches a
@@ -133,7 +172,7 @@ add() {
 }
 
 revoke() {
-  local machine=$1 today name public_key endpoint id
+  local machine=$1 today name public_key
   # MACHINE's unrevoked entry: its name, then its public key.
   { read -r name && read -r public_key; } < <(
     chezmoi data --format json | jq -r --arg m "$machine" '
@@ -143,12 +182,7 @@ revoke() {
   today=$(date +%F)
   require_op
   with_admin_scopes
-  # Matched by the key itself, not the title, so nothing else titled MACHINE goes.
-  for endpoint in user/keys user/ssh_signing_keys; do
-    for id in $(gh api "$endpoint" --jq ".[] | select(.key == \"$public_key\") | .id"); do
-      gh api -X DELETE "$endpoint/$id"
-    done
-  done
+  delete_github_keys "$public_key"
   op item edit "SSH key — $machine" --tags machine-key,revoked "revoked[text]=$today"
   # The entry stays, dated: allowed_signers keeps trusting what it signed before today.
   local file
