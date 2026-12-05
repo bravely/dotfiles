@@ -148,6 +148,9 @@ sandbox_command() {
     LANG=en_US.UTF-8 TERM=dumb NO_COLOR=1
     STUB_STATE="$STUB_STATE" STUB_HOME="$BATS_TEST_DIRNAME/stubs"
     GIT_CONFIG_GLOBAL="${SUITE_GITCONFIG:-$HOME/.gitconfig}" GIT_CONFIG_NOSYSTEM=1
+    # jj will not make commits without an identity. This gives it one the way
+    # SUITE_GITCONFIG gives git one, outside any config file a test reads or applies.
+    JJ_USER="Test User" JJ_EMAIL=test@dotfiles.test
     GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0
     HTTP_PROXY="$black_hole" HTTPS_PROXY="$black_hole" ALL_PROXY="$black_hole"
     http_proxy="$black_hole" https_proxy="$black_hole" all_proxy="$black_hole"
