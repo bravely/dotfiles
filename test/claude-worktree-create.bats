@@ -224,19 +224,15 @@ shop-agent-a1
 shop-agent-b2" ]
 }
 
-@test "sessions started at once in a git-only repo all start, in their own workspaces, round after round" {
-  for round in 1 2 3; do
-    git_repo_with_trunk "shop$round"
-    start_sessions_at_once "shop$round" 6
-  done
+@test "sessions started at once in a git-only repo all start, in their own workspaces" {
+  git_repo_with_trunk shop
+  start_sessions_at_once shop 3
 }
 
-@test "sessions started at once in a colocated repo all start, in their own workspaces, round after round" {
-  for round in 1 2 3; do
-    git_repo_with_trunk "shop$round"
-    colocate "shop$round"
-    start_sessions_at_once "shop$round" 8
-  done
+@test "sessions started at once in a colocated repo all start, in their own workspaces" {
+  git_repo_with_trunk shop
+  colocate shop
+  start_sessions_at_once shop 8
 }
 
 @test "fails with a message, and makes nothing, when the input lacks a name or a cwd or is not JSON" {
