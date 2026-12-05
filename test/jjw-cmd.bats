@@ -240,14 +240,6 @@ shop-a
 shop-b" ]
 }
 
-@test "create -r makes the given revision the parent of the new working copy" {
-  forked_repo shop
-  cd "$HOME/dev/shop"
-  jjw-cmd create foo -r "$LEFT_COMMIT"
-  cd "$HOME/jj-workspaces/shop-foo"
-  [ "$(parent_commits)" = "$LEFT_COMMIT" ]
-}
-
 @test "create passes every -r through, wherever it sits among the arguments" {
   forked_repo shop
   cd "$HOME/dev/shop"
@@ -307,7 +299,7 @@ shop-b" ]
   [ ! -e "$HOME/jj-workspaces" ]
 }
 
-@test "create copies the ignored files that .worktreeinclude lists, nested ones included" {
+@test "create copies the ignored files that .worktreeinclude lists, nested ones included, and nothing that is unlisted, not ignored, or tracked" {
   included_files_repo shop
   cd "$HOME/dev/shop"
   jjw-cmd create foo
@@ -316,12 +308,6 @@ shop-b" ]
     [ ! -L "$HOME/jj-workspaces/shop-foo/$file" ]
     [ "$(cat "$HOME/jj-workspaces/shop-foo/$file")" = "secret in $file" ]
   done
-}
-
-@test "create copies nothing that is unlisted, not ignored, or tracked" {
-  included_files_repo shop
-  cd "$HOME/dev/shop"
-  jjw-cmd create foo
   for file in cache.tmp vendor/lib/x/other.txt notes.env; do
     [ ! -e "$HOME/jj-workspaces/shop-foo/$file" ]
   done
@@ -883,22 +869,6 @@ shop-b" ]
   [ "$(git_worktrees)" = "$HOME/dev/shop" ]
   run --separate-stderr jjw-cmd rm --discard --missing-ok shop-a
   [ "$status" -eq 0 ]
-}
-
-@test "rm and rm --discard both leave no git worktree entry behind" {
-  colocated_repo shop
-  cd "$HOME/dev/shop"
-  jjw-cmd create a
-  jjw-cmd create b
-  [ "$(git_worktrees)" = "$HOME/dev/shop
-$HOME/jj-workspaces/shop-a
-$HOME/jj-workspaces/shop-b" ]
-  jjw-cmd rm shop-a
-  [ "$(git_worktrees)" = "$HOME/dev/shop
-$HOME/jj-workspaces/shop-b" ]
-  jjw-cmd rm --discard shop-b
-  [ "$(git_worktrees)" = "$HOME/dev/shop" ]
-  [[ $(in_sandbox git worktree list) != *prunable* ]] || false
 }
 
 @test "rm and rm --discard leave no git worktree entry behind when the main checkout's workspace was renamed" {
