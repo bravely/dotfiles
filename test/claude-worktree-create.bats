@@ -39,11 +39,6 @@ colocate() {
   (cd "$HOME/dev/$1" && in_sandbox jj git init --colocate) || return 1
 }
 
-# The last line of the output of the last `run`.
-last_line() {
-  printf '%s\n' "${lines[$((${#lines[@]} - 1))]}"
-}
-
 # The commit ids of the parents of the working copy of the workspace in the directory $1, sorted.
 parent_commits() {
   (cd "$1" && in_sandbox jj log --no-graph -r '@-' -T 'commit_id ++ "\n"' | sort)
@@ -106,17 +101,7 @@ start_sessions_at_once() {
   [ "$(git_worktrees "$HOME/dev/$repo")" = "$(sort <<<"$expected_worktrees")" ] || return 1
 }
 
-@test "makes a jj workspace on trunk() and prints its path as the last line" {
-  git_repo_with_trunk shop
-  colocate shop
-  run --separate-stderr claude-worktree-create <<<"$(create_input readme-notes-d018f2 "$HOME/dev/shop")"
-  [ "$status" -eq 0 ]
-  [ "$(last_line)" = "$HOME/jj-workspaces/shop-readme-notes-d018f2" ]
-  [ -d "$HOME/jj-workspaces/shop-readme-notes-d018f2/.jj" ]
-  [ "$(parent_commits "$HOME/jj-workspaces/shop-readme-notes-d018f2")" = "$TRUNK_COMMIT" ]
-}
-
-@test "prints nothing but the path on stdout, and jj's report on stderr" {
+@test "makes a jj workspace on trunk() and prints nothing but its path on stdout, and jj's report on stderr" {
   git_repo_with_trunk shop
   colocate shop
   run --separate-stderr claude-worktree-create <<<"$(create_input readme-notes-d018f2 "$HOME/dev/shop")"
@@ -124,6 +109,8 @@ start_sessions_at_once() {
   [ "${#lines[@]}" -eq 1 ]
   [ "$output" = "$HOME/jj-workspaces/shop-readme-notes-d018f2" ]
   [[ $stderr == *"readme-notes-d018f2"* ]] || false
+  [ -d "$HOME/jj-workspaces/shop-readme-notes-d018f2/.jj" ]
+  [ "$(parent_commits "$HOME/jj-workspaces/shop-readme-notes-d018f2")" = "$TRUNK_COMMIT" ]
 }
 
 @test "colocates a repository that is git only, and puts the workspace on its trunk()" {
@@ -182,27 +169,17 @@ default" ]
   [ -z "$(ls -A "$HOME/jj-workspaces/api-review-2")" ]
 }
 
-@test "a name with / between segments, as Claude Code allows, gets a workspace with + in place of each /" {
+@test "a name with / between segments, as Claude Code allows, gets a workspace with + in place of each /, and a name that starts with a dash is a name, not an option" {
   git_repo_with_trunk shop
   long=$(printf 'seg%02d/' $(seq 1 10))tail
   [ "${#long}" -eq 64 ]
-  for name in feat/login fix/v2.1_retry-x/part "$long"; do
+  for name in feat/login fix/v2.1_retry-x/part "$long" -wip --draft -r; do
     run --separate-stderr claude-worktree-create <<<"$(create_input "$name" "$HOME/dev/shop")"
     [ "$status" -eq 0 ]
     [ "$output" = "$HOME/jj-workspaces/shop-${name//\//+}" ]
     [ -d "$HOME/jj-workspaces/shop-${name//\//+}/.jj" ]
   done
-  [ "$(workspace_names "$HOME/dev/shop")" = "$(printf '%s\n' default shop-feat+login shop-fix+v2.1_retry-x+part "shop-${long//\//+}" | sort)" ]
-}
-
-@test "a name that starts with a dash is a name, not an option" {
-  git_repo_with_trunk shop
-  for name in -wip --draft -r; do
-    run --separate-stderr claude-worktree-create <<<"$(create_input "$name" "$HOME/dev/shop")"
-    [ "$status" -eq 0 ]
-    [ "$output" = "$HOME/jj-workspaces/shop-$name" ]
-  done
-  [ "$(workspace_names "$HOME/dev/shop")" = "$(printf '%s\n' default shop--wip shop---draft shop--r | sort)" ]
+  [ "$(workspace_names "$HOME/dev/shop")" = "$(printf '%s\n' default shop-feat+login shop-fix+v2.1_retry-x+part "shop-${long//\//+}" shop--wip shop---draft shop--r | sort)" ]
 }
 
 @test "a session started in a linked git worktree of a git-only repo colocates and uses the main checkout's repo" {
