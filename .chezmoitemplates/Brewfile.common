@@ -84,6 +84,8 @@ brew "jj"
 brew "jq"
 # Modern load testing tool, using Go and JavaScript
 brew "k6"
+# Access large language models from the command-line
+brew "llm"
 # Keep your Mac's application settings in sync
 brew "mackup"
 # Mac App Store command-line interface
