@@ -3,9 +3,16 @@
 #
 # Modelled calls:
 #   item create ...      succeeds; a trailing `-` reads the item's JSON from stdin,
-#                        captured for `sent`
+#                        captured for `sent`. With --format json it prints the new
+#                        item, {"id": "item-1"}
+#   item delete ID       succeeds
 #   item edit ITEM ...   succeeds
 #   whoami               succeeds: an account is signed in
+#
+# Verbs for tests:
+#   hang PREFIX          calls starting with PREFIX wait (30s) instead of answering,
+#                        after creating $STUB_DIR/hanging, so a test can signal the run
+#                        while it waits on 1Password
 #
 # Assignment statements and titles show in `calls`, which is how a test checks that a
 # secret never reached a command line.
@@ -14,12 +21,26 @@
 . "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
 
 behave() {
+  local prefix
+  if [ -f "$STUB_DIR/hang" ]; then
+    prefix=$(cat "$STUB_DIR/hang")
+    case $STUB_LINE in "$prefix"*) : >"$STUB_DIR/hanging"; /bin/sleep 30; return 1 ;; esac
+  fi
   case "${1-} ${2-}" in
     'item create')
-      [ "${!#}" != - ] || stub_capture_stdin ;;
+      [ "${!#}" != - ] || stub_capture_stdin
+      case " $* " in *' --format json '*) echo '{"id": "item-1"}' ;; esac ;;
+    'item delete') [ "$#" -eq 3 ] || stub_unexpected "$@" ;;
     'item edit') return 0 ;;
     'whoami ') [ "$#" -eq 1 ] || stub_unexpected "$@" ;;
     *) stub_unexpected "$@" ;;
+  esac
+}
+
+ctl() {
+  case $1 in
+    hang) printf '%s' "$2" >"$STUB_DIR/hang" ;;
+    *) echo "stub op: unknown verb: $1" >&2; return 2 ;;
   esac
 }
 
