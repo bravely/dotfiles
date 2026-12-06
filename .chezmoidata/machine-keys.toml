@@ -1,5 +1,6 @@
 # Each machine's own key for signing commits and pushing to GitHub, unattended, one
-# entry per key, named <machine>-<created>. `machine-key add` writes an entry and
+# entry per key, named <machine>-<created>, with -2, -3 and so on for a key replaced
+# the day it was made. `machine-key add` writes an entry and
 # `machine-key revoke` dates it; the why is in docs/adr/0003-commit-signing.md.age.
 #
 #   machine        the hostname that signs with it; at most one unrevoked entry each

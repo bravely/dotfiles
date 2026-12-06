@@ -141,6 +141,32 @@ finish_add() {
   drop_admin_scopes
 }
 
+# The names already in use for a key on this machine: entries in the data file,
+# Secure Enclave labels and key files, each without its github- prefix.
+taken_names() {
+  chezmoi data --format json | jq -r '.machineKeys // {} | keys[]'
+  if [ "$(uname -s)" = Darwin ]; then
+    sc_auth list-ctk-identities | awk 'NR > 1 && $4 ~ /^github-/ { print substr($4, 8) }'
+  fi
+  local file
+  for file in "$HOME"/.ssh/id_*_github-*; do
+    [ -e "$file" ] && basename "${file%.pub}" | sed 's/^id_.*_github-//'
+  done
+  return 0
+}
+
+# fresh_entry HOST DATE: HOST-DATE, or HOST-DATE-2, -3 and so on when a key replaced
+# the same day already holds the name.
+fresh_entry() {
+  local taken entry=$1-$2 n=1
+  taken=$(taken_names)
+  while grep -qxF "$entry" <<<"$taken"; do
+    n=$((n + 1))
+    entry=$1-$2-$n
+  done
+  echo "$entry"
+}
+
 # A 1Password item's text field, as JSON.
 text_field() { jq -n --arg l "$1" --arg v "$2" '{label: $l, type: "STRING", value: $v}'; }
 
@@ -149,10 +175,10 @@ add() {
   host=$(host)
   [ "$(active_key)" = '{}' ] ||
     die "$host already has a key. To replace it: machine-key revoke $host, then machine-key add"
-  today=$(date +%F)
-  entry=$host-$today
-  label=github-$entry
   require_op
+  today=$(date +%F)
+  entry=$(fresh_entry "$host" "$today")
+  label=github-$entry
   with_admin_scopes
   trap finish_add EXIT
   mkdir -p "$HOME/.ssh"
