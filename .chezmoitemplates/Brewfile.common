@@ -92,6 +92,9 @@ brew "mackup"
 brew "mas"
 # Ambitious Vim-fork focused on extensibility and agility
 brew "neovim"
+# Shell command parallelization utility
+# bats needs it to run the suite with --jobs.
+brew "parallel"
 # CLI for Postgres with auto-completion and syntax highlighting
 brew "pgcli"
 # Execute binaries from Python packages in isolated environments
