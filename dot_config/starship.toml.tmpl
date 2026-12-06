@@ -1,4 +1,20 @@
-format = "$all"
+# Starship's default `$all`, with its git, hg, pijul and fossil modules swapped for
+# `$vcs`, which shows only the modules of the first VCS it finds in [vcs].order.
+# `$all` can't be kept alongside: it renders git's modules again, and in a
+# colocated jj repo git's HEAD is always detached, so they show ` HEAD (sha)`.
+# A module a later starship adds to `$all` needs adding here by hand;
+# `starship print-config format` prints the current list.
+format = """\
+$username$hostname$localip$shlvl$singularity$kubernetes$nats$directory$vcsh\
+$vcs\
+$docker_context$package$bun$c$cmake$cobol$cpp$daml$dart$deno$dotnet$elixir$elm\
+$erlang$fennel$fortran$gleam$golang$gradle$haskell$haxe$helm$java$julia$kotlin\
+$lua$maven$mojo$nim$nodejs$ocaml$odin$opa$perl$php$pulumi$purescript$python\
+$quarto$raku$rlang$red$ruby$rust$scala$solidity$swift$terraform$typst$vlang\
+$vagrant$xmake$zig$buf$guix_shell$nix_shell$conda$pixi$meson$spack\
+$memory_usage$aws$gcloud$openstack$azure$direnv$env_var$mise$crystal$custom\
+$sudo$cmd_duration$line_break$jobs$battery$time$status$container$netns$os\
+$shell$character"""
 
 # Starship's 500ms default is too tight for large notarized binaries on macOS.
 # Node ships a ~145MB hardened-runtime binary with ~35k code-directory page
@@ -12,6 +28,11 @@ command_timeout = 2000
 
 [gcloud]
 disabled = true
+
+# jj first, so a colocated repo shows its bookmark and change rather than git's
+# detached HEAD. Needs starship 1.27 or later, which added the jj modules.
+[vcs]
+order = ["jj", "git", "hg", "pijul", "fossil"]
 {{ if eq .chezmoi.os "darwin" }}
 # Rosetta indicator, macOS-only. A translated shell sources this same config, so
 # the arch has to be discriminated at runtime rather than baked in: under

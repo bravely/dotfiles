@@ -395,6 +395,19 @@ base" ]
   [[ $output != *"[custom.architecture]"* ]] || false
 }
 
+@test "starship config: a colocated jj repo shows jj's modules, not git's detached HEAD" {
+  chezmoi_config
+  run render dot_config/starship.toml.tmpl
+  [ "$status" -eq 0 ]
+  # The format value, which runs from `format = """` to the closing `"""`.
+  format=$(awk '/^format = /{on=1} on{print} on && /"""$/ && !/^format = """\\$/{exit}' <<<"$output")
+  [ -n "$format" ]
+  [[ $format == *'$vcs'* ]] || false
+  [[ $format != *'$git_branch'* ]] || false
+  [[ $format != *'$all'* ]] || false
+  [[ $output == *'order = ["jj", "git", "hg", "pijul", "fossil"]'* ]] || false
+}
+
 # A jake-mode checkout whose bin/link records its arguments and exits with $1.
 fake_jake_mode() {
   mkdir -p "$HOME/dev/jake-mode/bin"
