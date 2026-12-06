@@ -416,6 +416,16 @@ shop-b" ]
   [ ! -e "$HOME/jj-workspaces/shop-foo/CLAUDE.local.md" ]
 }
 
+@test "create still links the other files when .claude is a symlink, which git won't look past" {
+  local_files_repo shop
+  cd "$HOME/dev/shop"
+  mv .claude "$HOME/claude-folder"
+  ln -s "$HOME/claude-folder" .claude
+  printf '%s\n' .claude CLAUDE.local.md >.gitignore
+  jjw-cmd create foo
+  [ "$(readlink "$HOME/jj-workspaces/shop-foo/CLAUDE.local.md")" = "$HOME/dev/shop/CLAUDE.local.md" ]
+}
+
 @test "create from inside another workspace links the default workspace's files, not that workspace's links" {
   local_files_repo shop
   cd "$HOME/dev/shop"

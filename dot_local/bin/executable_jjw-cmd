@@ -227,19 +227,26 @@ async function copyIncludedFiles(mainCheckout: string, workspacePath: string): P
   )
 }
 
-/** Whether git ignores `file` in the repo at `root`. */
-async function isIgnored(root: string, file: string): Promise<boolean> {
-  return (await run("git", ["check-ignore", "-q", file], root)).success
+/**
+ * The ones among `files` that git ignores in the repo at `root`, from one git call. None when there are none to ask
+ * about, or no git repo at `root` to ask. git refuses the whole call when one path is one it won't answer for, such as
+ * one beyond a symlink, so then each file is asked about on its own, and that one counts as not ignored.
+ */
+async function ignoredFiles(root: string, files: string[]): Promise<Set<string>> {
+  if (files.length === 0) return new Set()
+  const { success, stdout, stderr } = await run("git", ["check-ignore", "--", ...files], root)
+  if (success || stderr === "") return new Set(stdout.split("\n").filter((file) => file !== ""))
+  const answers = await Promise.all(files.map((file) => run("git", ["check-ignore", "-q", "--", file], root)))
+  return new Set(files.filter((_, index) => answers[index].success))
 }
 
-/** Whether `file` should be linked: the main checkout has it and ignores it, and the new one lacks it. */
-async function isLinkable(mainCheckout: string, workspacePath: string, file: string): Promise<boolean> {
-  const [inMainCheckout, inWorkspace, ignored] = await Promise.all([
+/** Whether the main checkout has `file` and the new workspace lacks it, so it could be linked. */
+async function isMissingFromWorkspace(mainCheckout: string, workspacePath: string, file: string): Promise<boolean> {
+  const [inMainCheckout, inWorkspace] = await Promise.all([
     exists(`${mainCheckout}/${file}`),
     exists(`${workspacePath}/${file}`),
-    isIgnored(mainCheckout, file),
   ])
-  return inMainCheckout && !inWorkspace && ignored
+  return inMainCheckout && !inWorkspace
 }
 
 /**
@@ -247,12 +254,14 @@ async function isLinkable(mainCheckout: string, workspacePath: string, file: str
  * ignores them. A file .worktreeinclude already copied there stays a copy.
  */
 async function linkLocalFiles(mainCheckout: string, workspacePath: string): Promise<void> {
+  const localFiles = [".claude/settings.local.json", ".claude/notes", "CLAUDE.local.md"]
+  const missing = await Promise.all(localFiles.map((file) => isMissingFromWorkspace(mainCheckout, workspacePath, file)))
+  const candidates = localFiles.filter((_, i) => missing[i])
+  const ignored = await ignoredFiles(mainCheckout, candidates)
   await Promise.all(
-    [".claude/settings.local.json", ".claude/notes", "CLAUDE.local.md"].map(async (file) => {
-      if (await isLinkable(mainCheckout, workspacePath, file)) {
-        await placeFile(Deno.symlink, mainCheckout, workspacePath, file)
-      }
-    }),
+    candidates
+      .filter((file) => ignored.has(file))
+      .map((file) => placeFile(Deno.symlink, mainCheckout, workspacePath, file)),
   )
 }
 
