@@ -41,6 +41,9 @@ with_admin_scopes() {
   trap drop_admin_scopes EXIT
 }
 
+# A run that gets as far as 1Password has already changed GitHub, so it checks first.
+require_op() { op whoami >/dev/null 2>&1 || die "1Password isn't signed in. Run: eval \$(op signin)"; }
+
 # The data file this run writes entries into, in the chezmoi source.
 data_file() { echo "$(chezmoi source-path)/.chezmoidata/machine-keys.toml"; }
 
@@ -86,6 +89,7 @@ add() {
   today=$(date +%F)
   entry=$host-$today
   label=github-$entry
+  require_op
   with_admin_scopes
   mkdir -p "$HOME/.ssh"
   if [ "$(uname -s)" = Darwin ]; then
@@ -135,6 +139,7 @@ revoke() {
       | first // empty | .key, .value.publicKey'
   ) || die "$machine has no unrevoked key"
   today=$(date +%F)
+  require_op
   with_admin_scopes
   # Matched by the key itself, not the title, so nothing else titled MACHINE goes.
   for endpoint in user/keys user/ssh_signing_keys; do
