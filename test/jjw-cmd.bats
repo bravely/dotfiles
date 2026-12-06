@@ -11,13 +11,6 @@
 bats_require_minimum_version 1.5.0
 load harness
 
-setup() {
-  sandbox_init
-  # jj will not make commits without an identity.
-  in_sandbox jj config set --user user.name "Test User"
-  in_sandbox jj config set --user user.email test@dotfiles.test
-}
-
 # git_repo NAME: ~/dev/NAME, a git repository with one commit, and no jj.
 git_repo() {
   mkdir -p "$HOME/dev/$1"
