@@ -785,6 +785,17 @@ shop-b" ]
   done
 }
 
+@test "rm passes over a plain file named .jj on its way up to the workspace, as jj does" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  jjw-cmd create foo
+  mkdir -p docs/sub
+  : >docs/.jj
+  cd docs/sub
+  jjw-cmd rm shop-foo
+  [ ! -e "$HOME/jj-workspaces/shop-foo" ]
+}
+
 @test "rm takes the path of a workspace's folder, even when the workspace's name is not the folder's" {
   colocated_repo shop
   cd "$HOME/dev/shop"

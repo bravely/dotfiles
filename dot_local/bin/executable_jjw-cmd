@@ -70,10 +70,15 @@ async function repoAt(root: string): Promise<Repo | undefined> {
   return path === undefined ? undefined : { path, mainCheckout: dirname(dirname(path)) }
 }
 
-/** The jj repo of the workspace around the current directory, if there is one. */
+/**
+ * The jj repo of the workspace around the current directory, if there is one. Like jj, it takes the nearest folder up
+ * from here that holds a .jj folder to be the workspace.
+ */
 async function findRepo(): Promise<Repo | undefined> {
-  const { success, stdout } = await run("jj", ["workspace", "root"])
-  return success ? await repoAt(stdout.trim()) : undefined
+  for (let dir = Deno.cwd(); ; dir = dirname(dir)) {
+    if (await isFolder(join(dir, ".jj"))) return await repoAt(dir)
+    if (dirname(dir) === dir) return undefined
+  }
 }
 
 /** The jj repo of the workspace around the current directory. Throws outside one. */
@@ -112,6 +117,11 @@ async function colocatedRepo(mainCheckout: string): Promise<Repo> {
 
 async function exists(path: string): Promise<boolean> {
   return await Deno.stat(path).then(() => true, () => false)
+}
+
+/** Whether `path` is a folder, or a link to one. */
+async function isFolder(path: string): Promise<boolean> {
+  return await Deno.stat(path).then((info) => info.isDirectory, () => false)
 }
 
 /**
