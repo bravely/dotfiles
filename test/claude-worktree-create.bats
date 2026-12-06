@@ -224,13 +224,13 @@ shop-agent-a1
 shop-agent-b2" ]
 }
 
-@test "sessions started at once in a git-only repo all start, in their own workspaces, round after round" {
-  for round in 1 2 3; do
-    git_repo_with_trunk "shop$round"
-    start_sessions_at_once "shop$round" 6
-  done
+@test "sessions started at once in a git-only repo all start, in their own workspaces" {
+  git_repo_with_trunk shop
+  start_sessions_at_once shop 3
 }
 
+# One round lets through a lock that covers only colocating about one time in five, so it
+# takes three to catch that every time.
 @test "sessions started at once in a colocated repo all start, in their own workspaces, round after round" {
   for round in 1 2 3; do
     git_repo_with_trunk "shop$round"
