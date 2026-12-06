@@ -44,6 +44,12 @@ TOML
   [ -f "$HOME/.ssh/id_ecdsa_sk_rk_github-$ENTRY.pub" ]
 }
 
+@test "add on a Mac: answers the key's PIN prompt with its empty PIN, so the run never waits at the terminal" {
+  run machine-key add
+  [ "$status" -eq 0 ]
+  [ "$(stub ssh-keygen pins)" = "askpass:" ]
+}
+
 @test "add: registers the key on GitHub for login and for signing, titled with the machine's name" {
   run machine-key add
   [ "$status" -eq 0 ]
