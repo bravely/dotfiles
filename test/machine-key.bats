@@ -3,8 +3,8 @@
 # Tests for machine-key, which gives a machine its own key to sign commits and push to
 # GitHub unattended, revokes one, and warns before a Secure Enclave key's date. It
 # runs as chezmoi installs it, against stubbed sc_auth, ssh-keygen, gh, op and uname,
-# with a chezmoi source of its own (the repo's data file, copied) so the entries it
-# writes land in the sandbox.
+# with a chezmoi source of its own (the repo's data file, without its entries) so the
+# entries it writes land in the sandbox.
 
 bats_require_minimum_version 1.5.0
 load harness
@@ -12,7 +12,10 @@ load harness
 setup() {
   sandbox_init
   mkdir -p "$SANDBOX/source/.chezmoidata" "$SANDBOX/source/.chezmoitemplates" "$HOME/.ssh"
-  cp "$REPO_ROOT/.chezmoidata/machine-keys.toml" "$SANDBOX/source/.chezmoidata/"
+  # The repo's data file without its entries, so a test run on a machine that has a key
+  # starts from no key, the same as anywhere else.
+  sed '/^\[machineKeys\./,$d' "$REPO_ROOT/.chezmoidata/machine-keys.toml" \
+    >"$SANDBOX/source/.chezmoidata/machine-keys.toml"
   cp "$REPO_ROOT/.chezmoitemplates/machine-key.json" "$SANDBOX/source/.chezmoitemplates/"
   chezmoi_config source="$SANDBOX/source"
   HOST=$(in_sandbox chezmoi execute-template '{{ .chezmoi.hostname }}')
