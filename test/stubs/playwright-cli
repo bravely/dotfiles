@@ -1,0 +1,21 @@
+#!/bin/bash
+# Stand-in for the Playwright CLI, for run_after_playwright-cli-skill.sh. The one
+# call modelled is installing its Claude Code skill for the whole user, which
+# behaves as the real playwright-cli does: it writes the skill and overwrites any
+# copy already there. Anything else is an unexpected call.
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  local skill=$HOME/.claude/skills/playwright-cli/SKILL.md
+  case "$*" in
+    'install --skills --global')
+      mkdir -p "${skill%/*}"
+      echo 'the playwright-cli skill' >"$skill"
+      echo "Skill installed to \`${skill%/*}\`." ;;
+    *) stub_unexpected "$@" ;;
+  esac
+}
+
+stub_main playwright-cli "$@"
