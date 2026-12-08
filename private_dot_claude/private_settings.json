@@ -69,5 +69,6 @@
   "skipWorkflowUsageWarning": true,
   "editorMode": "vim",
   "inputNeededNotifEnabled": true,
-  "agentPushNotifEnabled": true
+  "agentPushNotifEnabled": true,
+  "autoCompactWindow": 1000000
 }
