@@ -60,7 +60,8 @@
     "pstack@cursor-plugins": true,
     "voicemode@voicemode": true,
     "gepa-optimize-anything@gepa": true,
-    "evals@ai-evals-course": true
+    "evals@ai-evals-course": true,
+    "i-have-adhd@i-have-adhd": true
   },
   "extraKnownMarketplaces": {
     "cursor-plugins": {
@@ -86,6 +87,12 @@
       "source": {
         "source": "github",
         "repo": "ai-evals-course/evals-skills"
+      }
+    },
+    "i-have-adhd": {
+      "source": {
+        "source": "github",
+        "repo": "ayghri/i-have-adhd"
       }
     }
   },
