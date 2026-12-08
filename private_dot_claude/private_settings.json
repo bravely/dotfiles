@@ -4,7 +4,17 @@
   },
   "permissions": {
     "allow": [
-      "Bash(git push *)"
+      "Bash(git push *)",
+      "Bash(solace config get *)",
+      "Bash(solace connect *)",
+      "Bash(solace run job *)",
+      "mcp__424602c1-dff5-4e22-99b2-6289cd9e8976__aggregate_spans",
+      "mcp__424602c1-dff5-4e22-99b2-6289cd9e8976__search_datadog_logs",
+      "mcp__Claude_Browser__computer",
+      "mcp__Claude_Browser__form_input",
+      "mcp__Claude_Browser__javascript_tool",
+      "mcp__ecb43d25-505d-4541-9fca-76ae50dc570b__gate_read",
+      "mcp__ecb43d25-505d-4541-9fca-76ae50dc570b__gate_update"
     ],
     "defaultMode": "auto"
   },
@@ -48,7 +58,9 @@
   "enabledPlugins": {
     "mattpocock-skills@claude-plugins-official": true,
     "pstack@cursor-plugins": true,
-    "voicemode@voicemode": true
+    "voicemode@voicemode": true,
+    "gepa-optimize-anything@gepa": true,
+    "evals@ai-evals-course": true
   },
   "extraKnownMarketplaces": {
     "cursor-plugins": {
@@ -62,6 +74,18 @@
       "source": {
         "source": "github",
         "repo": "mbailey/voicemode"
+      }
+    },
+    "gepa": {
+      "source": {
+        "source": "github",
+        "repo": "gepa-ai/gepa"
+      }
+    },
+    "ai-evals-course": {
+      "source": {
+        "source": "github",
+        "repo": "ai-evals-course/evals-skills"
       }
     }
   },
