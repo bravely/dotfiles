@@ -153,6 +153,8 @@ cask "1password-cli"
 cask "betterdisplay"
 # Anthropic's official Claude AI desktop app
 cask "claude"
+# Anthropic's AI agent desktop app
+cask "claude-duet"
 # Voice and text chat software
 cask "discord"
 # App to build and share containerised applications and microservices
