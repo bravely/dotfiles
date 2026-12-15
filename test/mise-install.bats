@@ -42,8 +42,18 @@ run_script() {
 }
 
 @test "the mise config pins every tool to an exact version, so a new release installs nothing" {
-  run in_sandbox sed -n 's/^[a-z][a-z0-9-]* *= *//p' "$REPO_ROOT/dot_config/mise/config.toml"
+  run in_sandbox sed -nE 's/^("[^"]+"|[a-z][a-z0-9-]*) *= *//p' "$REPO_ROOT/dot_config/mise/config.toml"
   [ "$status" -eq 0 ]
   [ -n "$output" ]
   [ -z "$(grep -vE '^"[0-9]+\.[0-9]+' <<<"$output")" ]
+}
+
+@test "the mise config installs td through mise's npm backend, so a node upgrade keeps it" {
+  run in_sandbox grep -E '^"npm:@todoist/cli" *= *' "$REPO_ROOT/dot_config/mise/config.toml"
+  [ "$status" -eq 0 ]
+}
+
+@test "the Brewfile leaves td to mise, so only one copy is installed" {
+  run in_sandbox grep -E 'npm "@(doist/todoist-cli|todoist/cli)"' "$REPO_ROOT/.chezmoitemplates/Brewfile.common"
+  [ "$status" -eq 1 ]
 }

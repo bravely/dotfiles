@@ -59,6 +59,7 @@ elixir = 1.20.5-otp-29
 erlang = 29.1.3
 go = 1.27.4
 node = 26.5.1
+npm:@todoist/cli = 7.10.2
 postgres = 19.0
 rust = 1.100.1" ]
 }
