@@ -28,6 +28,23 @@ load jjw-cmd
   [ ! -e "$HOME/deno.lock" ]
 }
 
+@test "jjw-cmd pins @inquirer/core to the newest release of its major, which confirm and input may also pick, so Deno caches and loads one copy" {
+  # confirm and input ask for core with a caret range. When jjw-cmd pins an older core, Deno
+  # sometimes fetches only the pin and later loads the newest offline, and the picker fails.
+  run in_sandbox grep -o 'npm:@inquirer/core@[0-9.]*' "$HOME/.local/bin/jjw-cmd"
+  [ "$status" -eq 0 ]
+  pins=$(sort -u <<<"$output")
+  [ "$(wc -l <<<"$pins")" -eq 1 ]
+  pinned=${pins##*@}
+  run in_sandbox jq -r --arg major "${pinned%%.*}." \
+    '.versions | keys[] | select(startswith($major) and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
+    "$HOME/Library/Caches/deno/npm/registry.npmjs.org/@inquirer/core/registry.json"
+  [ "$status" -eq 0 ]
+  newest=$(sort -t. -k1,1n -k2,2n -k3,3n <<<"$output" | tail -1)
+  echo "pinned $pinned, newest $newest"
+  [ "$pinned" = "$newest" ]
+}
+
 @test "create, ls and rm run with an empty Deno cache and no network, since only the picker needs Inquirer" {
   # What a machine that has never run the picker has: no npm packages cached.
   rm "$HOME/Library/Caches/deno/npm"

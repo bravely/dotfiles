@@ -13,7 +13,7 @@
 // and sees the rest as unset. --quiet, because outside Rex, where rex is not on PATH, Deno
 // would say so on every run.
 
-import type { KeypressEvent } from "npm:@inquirer/core@12.1.1"
+import type { KeypressEvent } from "npm:@inquirer/core@12.1.2"
 import { basename, dirname, join, resolve } from "node:path"
 import process from "node:process"
 
@@ -602,7 +602,7 @@ async function openRexTab(dir: string): Promise<void> {
  */
 async function loadInquirer() {
   const [core, { default: confirm }, { default: input }] = await Promise.all([
-    import("npm:@inquirer/core@12.1.1"),
+    import("npm:@inquirer/core@12.1.2"),
     import("npm:@inquirer/confirm@6.4.1"),
     import("npm:@inquirer/input@5.2.1"),
   ])
