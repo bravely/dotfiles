@@ -59,6 +59,11 @@ elixir = 1.20.5-otp-29
 erlang = 29.1.3
 go = 1.27.4
 node = 26.5.1
+npm:@oxide/skepsis = map[allow_low_downloads:true version:0.12.0]
+npm:@playwright/cli = 0.1.26
+npm:@todoist/cli = 7.10.2
+npm:@withgraphite/graphite-cli = 1.8.7
+npm:corepack = 0.37.0
 postgres = 19.0
 rust = 1.100.1" ]
 }

@@ -42,8 +42,39 @@ run_script() {
 }
 
 @test "the mise config pins every tool to an exact version, so a new release installs nothing" {
-  run in_sandbox sed -n 's/^[a-z][a-z0-9-]* *= *//p' "$REPO_ROOT/dot_config/mise/config.toml"
+  run in_sandbox sed -nE -e 's/^("[^"]+"|[a-z][a-z0-9-]*) *= *\{.*version *= *("[^"]*").*/\2/p;t' -e 's/^("[^"]+"|[a-z][a-z0-9-]*) *= *//p' "$REPO_ROOT/dot_config/mise/config.toml"
   [ "$status" -eq 0 ]
   [ -n "$output" ]
   [ -z "$(grep -vE '^"[0-9]+\.[0-9]+' <<<"$output")" ]
+}
+
+@test "the mise config installs td through mise's npm backend, so a node upgrade keeps it" {
+  run in_sandbox grep -E '^"npm:@todoist/cli" *= *' "$REPO_ROOT/dot_config/mise/config.toml"
+  [ "$status" -eq 0 ]
+}
+
+@test "the Brewfile leaves td to mise, so only one copy is installed" {
+  run in_sandbox grep -E 'npm "@(doist/todoist-cli|todoist/cli)"' "$REPO_ROOT/.chezmoitemplates/Brewfile.common"
+  [ "$status" -eq 1 ]
+}
+
+@test "the mise config installs the Playwright CLI, Graphite and corepack through mise's npm backend" {
+  for pkg in @playwright/cli @withgraphite/graphite-cli corepack; do
+    in_sandbox grep -qE "^\"npm:$pkg\" *= *" "$REPO_ROOT/dot_config/mise/config.toml" || { echo "missing $pkg"; return 1; }
+  done
+}
+
+@test "the Brewfile leaves the Playwright CLI, Graphite and corepack to mise" {
+  run in_sandbox grep -E 'npm "(@playwright/cli|@withgraphite/graphite-cli|corepack)"' "$REPO_ROOT/.chezmoitemplates/Brewfile.common"
+  [ "$status" -eq 1 ]
+}
+
+@test "the mise config installs skepsis through mise's npm backend, approving its low download count by name" {
+  run in_sandbox grep -E '^"npm:@oxide/skepsis" *= *\{ *version *= *"[^"]+", *allow_low_downloads *= *true *\}$' "$REPO_ROOT/dot_config/mise/config.toml"
+  [ "$status" -eq 0 ]
+}
+
+@test "the Brewfile leaves skepsis to mise" {
+  run in_sandbox grep -F 'npm "@oxide/skepsis"' "$REPO_ROOT/.chezmoitemplates/Brewfile.common"
+  [ "$status" -eq 1 ]
 }
