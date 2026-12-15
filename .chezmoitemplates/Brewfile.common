@@ -174,8 +174,6 @@ cask "licecap"
 cask "obsidian"
 # Record your screen, voice and drawings into compact bundles for coding agents
 cask "kitlangton/tap/scrawl", trusted: true
-# Team communication and collaboration software
-cask "slack"
 # Sound and audio controller
 cask "soundsource"
 # Music streaming service
