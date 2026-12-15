@@ -164,8 +164,6 @@ cask "docker-desktop"
 cask "font-fira-code"
 cask "font-iosevka"
 cask "font-jetbrains-mono-nerd-font"
-# Web browser
-cask "google-chrome"
 # Keyboard customiser
 cask "karabiner-elements"
 # Animated screen capture application
