@@ -101,15 +101,22 @@ dtsa = ["diff", "--stat", "--from", "fork()"]
 sq = ["util", "exec", "--", "bash", "-c", 'jj squash -f "$1" -t "$1-" -u', "jj sq"]
 # Fold START and everything after it (or up to END) into START: `jj collapse START [END]`.
 collapse = ["util", "exec", "--", "bash", "-c", 'jj squash -f "$1"::"$2" -t "$1"', "jj collapse"]
-# Move the stack under REV (default @) onto trunk, after a PR below it merged:
-# `jj restack [REV]`. `jj restack 'mine()'` moves every branch of mine, every
-# other session's workspace included. GitHub squash-merges, so a merged
-# one-commit PR lands as a new commit and its original becomes empty on top of
-# it; --skip-emptied drops it. A merged PR of several commits doesn't empty out
-# that way, and later ones in it can conflict: `jj abandon` its commits first,
-# then restack. It moves the working copy of every workspace in what it
-# rebases, so not while an agent is editing in one of them.
-restack = ["util", "exec", "--", "bash", "-c", 'jj rebase -b "${1:-@}" -d "trunk()" --skip-emptied', "jj restack"]
+# Fetch, then put my unpushed work back on the bookmark it sat on, or on trunk
+# when that bookmark's PR merged and its branch is gone. Run it after a PR in a
+# GitHub native stack merges, or when trunk moves. It moves the work in every
+# workspace, so an agent editing in one sees its files change. See
+# ~/.local/bin/jj-sync.
+sync = ["util", "exec", "--", "jj-sync"]
+# jj-gh's PR commands (https://jj-gh.app): `jj pr create REV...` pushes each
+# rev's bookmark, opens a PR against the nearest bookmark below it, and links
+# the chain into a GitHub native stack. `jj pr stack` reshapes the stacks on
+# GitHub to match the local graph.
+pr = ["util", "exec", "--", "jj-gh", "pr"]
+
+[jj-gh]
+# A PR's default title comes from its newest commit, the one its bookmark is on,
+# not its oldest.
+default_title_source = "head"
 
 [template-aliases]
 # builtin_log_compact, plus the diffstat of this workspace's change when it has one.

@@ -182,6 +182,7 @@ claude-rc()       { in_sandbox "$SUITE_HOME/.local/bin/claude-rc" "$@"; }
 gh-repo-profile() { in_sandbox "$SUITE_HOME/.local/bin/gh-repo-profile" "$@"; }
 brewfile-sync()   { in_sandbox "$SUITE_HOME/.local/bin/brewfile-sync" "$@"; }
 jjw-cmd()         { in_sandbox "$SUITE_HOME/.local/bin/jjw-cmd" "$@"; }
+jj-sync()         { in_sandbox "$SUITE_HOME/.local/bin/jj-sync" "$@"; }
 soundsource-export() { in_sandbox "$SUITE_HOME/.local/bin/soundsource-export" "$@"; }
 ssh-keygen-sk()    { in_sandbox "$SUITE_HOME/.local/bin/ssh-keygen-sk" "$@"; }
 machine-key()      { in_sandbox "$SUITE_HOME/.local/bin/machine-key" "$@"; }

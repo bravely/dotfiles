@@ -74,6 +74,7 @@ load jjw-cmd
   [ "$output" = "deno = 2.9.8
 elixir = 1.20.5-otp-29
 erlang = 29.1.3
+github:mrjones2014/jj-gh = map[version:0.3.11 version_prefix:jj-gh-v]
 go = 1.27.4
 node = 26.5.1
 npm:@oxide/skepsis = map[allow_low_downloads:true version:0.12.0]

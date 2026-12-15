@@ -74,6 +74,11 @@ run_script() {
   [ "$status" -eq 0 ]
 }
 
+@test "the mise config installs jj-gh from its GitHub release, its jj-gh-v tag prefix stripped so the pin stays a bare version" {
+  run in_sandbox grep -E '^"github:mrjones2014/jj-gh" *= *\{ *version *= *"[0-9][^"]*", *version_prefix *= *"jj-gh-v" *\}$' "$REPO_ROOT/dot_config/mise/config.toml"
+  [ "$status" -eq 0 ]
+}
+
 @test "the Brewfile leaves skepsis to mise" {
   run in_sandbox grep -F 'npm "@oxide/skepsis"' "$REPO_ROOT/.chezmoitemplates/Brewfile.common"
   [ "$status" -eq 1 ]
