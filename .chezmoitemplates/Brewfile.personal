@@ -4,3 +4,5 @@ brew "flyctl"
 brew "rconroy293/seventeenlands/seventeenlands", trusted: true
 # Feature-rich command-line audio/video downloader
 brew "yt-dlp"
+# Web browser
+cask "google-chrome"
