@@ -142,6 +142,16 @@ shop-b" ]
   [ "$(parent_commits)" = "$(printf '%s\n' "$LEFT_COMMIT" "$RIGHT_COMMIT" | sort)" ]
 }
 
+@test "create with no -r puts the new working copy on the current one's parents, as jj before 0.48 did" {
+  colocated_repo shop
+  cd "$HOME/dev/shop"
+  local parents
+  parents=$(parent_commits)
+  jjw-cmd create foo
+  cd "$HOME/jj-workspaces/shop-foo"
+  [ "$(parent_commits)" = "$parents" ]
+}
+
 @test "create names the jj command that failed, in quotes, and prints no path" {
   colocated_repo shop
   cd "$HOME/dev/shop"
