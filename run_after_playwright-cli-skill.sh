@@ -4,8 +4,8 @@
 # a browser, record video and attach it to a PR with playwright-cli. The CLI
 # writes it to ~/.claude/skills/playwright-cli/ and overwrites any copy there, so
 # reinstalling it on every apply keeps it in step with the installed version. Runs on every apply: on a new machine
-# playwright-cli arrives with `brew bundle`, after the first apply, so until then
-# this does nothing.
+# playwright-cli arrives with `mise install`, which an apply runs once mise is
+# installed, so until then this does nothing.
 
 set -eu
 
