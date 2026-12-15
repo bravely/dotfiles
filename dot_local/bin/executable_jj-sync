@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# jj-sync, run as `jj sync`: fetch, then put unpushed work back on the bookmark
+# it sat on before the fetch.
+#
+# When the PR at the bottom of a GitHub native stack merges, GitHub rebases the
+# PRs above it. `jj git fetch` moves their bookmarks to the rebased commits and
+# abandons the old ones, but work of mine on top of an old commit follows it
+# down onto a stale base. This notes the bookmark under each piece of unpushed
+# work first, so the work can go back on top of it after the fetch.
+set -euo pipefail
+
+roots=$(jj log --no-graph -r 'roots(mine() & mutable() ~ ::remote_bookmarks())' \
+  -T 'change_id ++ "\n"')
+
+plan=()
+for root in $roots; do
+  bookmarks=$(jj log --no-graph -r "heads(::${root}- & bookmarks())" \
+    -T 'local_bookmarks.map(|b| b.name()).join(" ") ++ " "')
+  read -ra names <<<"$bookmarks"
+  if [ "${#names[@]}" -ne 1 ]; then
+    echo "jj sync: skipping ${root:0:8}: it needs exactly one bookmark below it, and has: ${bookmarks:-none}" >&2
+    continue
+  fi
+  plan+=("$root ${names[0]}")
+done
+
+jj git fetch
+
+for entry in ${plan[@]+"${plan[@]}"}; do
+  root=${entry%% *}
+  bookmark=${entry#* }
+  onto="bookmarks(exact:\"$bookmark\")"
+  # A merged PR's branch is deleted, and the fetch deletes its bookmark with it.
+  # Its changes are in trunk now, so the work goes there.
+  if [ -z "$(jj log --no-graph -r "present($onto)" -T 'change_id')" ]; then
+    echo "jj sync: $bookmark is gone; moving ${root:0:8} onto trunk()"
+    onto="trunk()"
+  fi
+  jj rebase -s "$root" -o "$onto"
+done

@@ -231,130 +231,17 @@ jjconfig() { in_sandbox JJ_CONFIG="$HOME/rendered.jj.toml" jj config get "$1" 2>
   done
 }
 
-@test "jj config: jj restack moves a stack onto trunk and drops the change trunk already has from a squash merge" {
+@test "jj config: jj pr runs jj-gh's pr command, and a new PR takes its title from its newest commit" {
   chezmoi_config
-  mkdir -p "$HOME/.config/jj"
-  render dot_config/jj/config.toml.tmpl >"$HOME/.config/jj/config.toml"
-  mkdir "$HOME/repo" && cd "$HOME/repo"
-  in_sandbox jj git init --quiet
-  in_sandbox jj config set --repo 'revset-aliases."trunk()"' main
-  echo base >base
-  in_sandbox jj commit --quiet -m base
-  in_sandbox jj bookmark create --quiet main -r @-
-  for change in a b c; do
-    echo "$change" >"$change"
-    in_sandbox jj commit --quiet -m "$change"
-  done
-  # GitHub's squash merge of a: a new commit on main with a's changes and none of its ancestry.
-  in_sandbox jj new --quiet main
-  echo a >a
-  in_sandbox jj commit --quiet -m "a, squashed"
-  in_sandbox jj bookmark set --quiet main -r @-
-  in_sandbox jj edit --quiet 'description(exact:"c\n")'
-
-  run in_sandbox jj restack
-  [ "$status" -eq 0 ]
-  run in_sandbox jj log --no-graph -r 'main::' -T 'description.first_line() ++ "\n"'
-  [ "$output" = "c
-b
-a, squashed" ]
-  run in_sandbox jj log --no-graph -r 'description(exact:"a\n")' -T 'description'
-  [ -z "$output" ]
+  render dot_config/jj/config.toml.tmpl >"$HOME/rendered.jj.toml"
+  [ "$(jjconfig aliases.pr)" = '["util", "exec", "--", "jj-gh", "pr"]' ]
+  [ "$(jjconfig jj-gh.default_title_source)" = head ]
 }
 
-@test "jj config: after a squash merge of a PR of several commits, abandoning them first lets jj restack move the rest cleanly" {
+@test "jj config: jj sync runs jj-sync" {
   chezmoi_config
-  mkdir -p "$HOME/.config/jj"
-  render dot_config/jj/config.toml.tmpl >"$HOME/.config/jj/config.toml"
-  mkdir "$HOME/repo" && cd "$HOME/repo"
-  in_sandbox jj git init --quiet
-  in_sandbox jj config set --repo 'revset-aliases."trunk()"' main
-  echo base >base
-  in_sandbox jj commit --quiet -m base
-  in_sandbox jj bookmark create --quiet main -r @-
-  # The PR: a1 writes f, a2 revises it. c is the next PR, stacked on top.
-  echo one >f
-  in_sandbox jj commit --quiet -m a1
-  echo two >f
-  in_sandbox jj commit --quiet -m a2
-  echo c >c
-  in_sandbox jj commit --quiet -m c
-  # GitHub's squash merge of the PR: one new commit on main with both revs' changes.
-  in_sandbox jj new --quiet main
-  echo two >f
-  in_sandbox jj commit --quiet -m "a, squashed"
-  in_sandbox jj bookmark set --quiet main -r @-
-  in_sandbox jj edit --quiet 'description(exact:"c\n")'
-
-  in_sandbox jj abandon --quiet 'description(exact:"a1\n") | description(exact:"a2\n")'
-  run in_sandbox jj restack
-  [ "$status" -eq 0 ]
-  run in_sandbox jj log --no-graph -r 'main::' -T 'description.first_line() ++ " conflict=" ++ conflict ++ "\n"'
-  [ "$output" = "c conflict=false
-a, squashed conflict=false" ]
-}
-
-@test "jj config: jj restack moves only the stack under @, and leaves another workspace's branch where it is" {
-  chezmoi_config
-  mkdir -p "$HOME/.config/jj"
-  render dot_config/jj/config.toml.tmpl >"$HOME/.config/jj/config.toml"
-  mkdir "$HOME/repo" && cd "$HOME/repo"
-  in_sandbox jj git init --quiet
-  in_sandbox jj config set --repo 'revset-aliases."trunk()"' main
-  echo base >base
-  in_sandbox jj commit --quiet -m base
-  in_sandbox jj bookmark create --quiet main -r @-
-  echo mine >mine
-  in_sandbox jj commit --quiet -m mine
-  # Another session's branch, also off the old main.
-  in_sandbox jj new --quiet main
-  echo other >other
-  in_sandbox jj commit --quiet -m other
-  in_sandbox jj new --quiet main
-  echo next >next
-  in_sandbox jj commit --quiet -m "on main"
-  in_sandbox jj bookmark set --quiet main -r @-
-  in_sandbox jj edit --quiet 'description(exact:"mine\n")'
-
-  run in_sandbox jj restack
-  [ "$status" -eq 0 ]
-  run in_sandbox jj log --no-graph -r 'main::' -T 'description.first_line() ++ "\n"'
-  [ "$output" = "mine
-on main" ]
-  run in_sandbox jj log --no-graph -r 'description(exact:"other\n")-' -T 'description.first_line()'
-  [ "$output" = base ]
-}
-
-@test "jj config: jj restack takes the stack to move, and mine() catches up every branch" {
-  chezmoi_config
-  mkdir -p "$HOME/.config/jj"
-  render dot_config/jj/config.toml.tmpl >"$HOME/.config/jj/config.toml"
-  mkdir "$HOME/repo" && cd "$HOME/repo"
-  in_sandbox jj git init --quiet
-  in_sandbox jj config set --repo 'revset-aliases."trunk()"' main
-  echo base >base
-  in_sandbox jj commit --quiet -m base
-  in_sandbox jj bookmark create --quiet main -r @-
-  for change in one two; do
-    in_sandbox jj new --quiet main
-    echo "$change" >"$change"
-    in_sandbox jj commit --quiet -m "$change"
-  done
-  in_sandbox jj new --quiet main
-  echo next >next
-  in_sandbox jj commit --quiet -m "on main"
-  in_sandbox jj bookmark set --quiet main -r @-
-
-  run in_sandbox jj restack 'description(exact:"one\n")'
-  [ "$status" -eq 0 ]
-  run in_sandbox jj log --no-graph -r 'description(exact:"one\n")- | description(exact:"two\n")-' -T 'description.first_line() ++ "\n"'
-  [ "$output" = "on main
-base" ]
-
-  run in_sandbox jj restack 'mine()'
-  [ "$status" -eq 0 ]
-  run in_sandbox jj log --no-graph -r 'description(exact:"two\n")-' -T 'description.first_line()'
-  [ "$output" = "on main" ]
+  render dot_config/jj/config.toml.tmpl >"$HOME/rendered.jj.toml"
+  [ "$(jjconfig aliases.sync)" = '["util", "exec", "--", "jj-sync"]' ]
 }
 
 @test "zshrc: renders to valid zsh, for both answers" {

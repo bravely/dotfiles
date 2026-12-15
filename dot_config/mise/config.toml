@@ -11,3 +11,4 @@ rust = "1.100.1"
 "npm:@withgraphite/graphite-cli" = "1.8.7"
 "npm:corepack" = "0.37.0"
 "npm:@oxide/skepsis" = { version = "0.12.0", allow_low_downloads = true }
+"github:mrjones2014/jj-gh" = { version = "0.3.11", version_prefix = "jj-gh-v" }
