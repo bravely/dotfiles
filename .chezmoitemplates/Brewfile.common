@@ -133,6 +133,8 @@ brew "tmux"
 brew "tokei"
 # Extremely fast Python package installer and resolver, written in Rust
 brew "uv"
+# Syntax-aware linter for prose
+brew "vale"
 # Cross-platform C++ GUI toolkit
 brew "wxwidgets"
 # Pluggable terminal workspace, with terminal multiplexer as the base feature
