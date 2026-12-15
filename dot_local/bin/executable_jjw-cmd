@@ -347,7 +347,8 @@ async function createWorkspace(options: CreateOptions): Promise<string> {
       return path
     }
     await Deno.mkdir(dirname(path), { recursive: true })
-    const revisions = options.revisions.flatMap((revision) => ["-r", revision])
+    // jj 0.48 moved its own default to the closest immutable ancestor, so the parents of @ are asked for by name.
+    const revisions = (options.revisions.length ? options.revisions : ["@-"]).flatMap((revision) => ["-r", revision])
     try {
       await runVisibly("jj", ["workspace", "add", ...revisions, path], jjDir)
       await copyIncludedFiles(repo.mainCheckout, path)
