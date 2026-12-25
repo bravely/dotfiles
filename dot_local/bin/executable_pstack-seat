@@ -1,0 +1,150 @@
+#!/bin/bash
+#
+# pstack-seat -- run one outside review seat for a pstack panel: a non-Claude model,
+# through its vendor's own CLI on my subscription, working in a worktree.
+#
+# An outside seat runs only where I have said it may. The worktree's origin must be a
+# GitHub repo whose owner is listed in ~/.config/pstack-seat/eligible-owners, which
+# chezmoi renders from .chezmoidata/outside-seats.toml. Anywhere else the script exits 3
+# before it starts anything, and the caller falls back to a Claude seat.
+
+set -euo pipefail
+
+PROGRAM=pstack-seat
+# PSTACK_SEAT_OWNERS_FILE moves the allowlist, for the tests and for a trial run that
+# should not touch the real one.
+OWNERS_FILE=${PSTACK_SEAT_OWNERS_FILE:-$HOME/.config/pstack-seat/eligible-owners}
+
+# Inside a git hook, GIT_DIR and its kin name the hook's repo. The seat's repo is the
+# worktree's own, for the gate and for the git commands the seat runs.
+# shellcheck disable=SC2046 # one name per word
+unset $(git rev-parse --local-env-vars)
+
+usage() {
+  cat <<'EOF'
+Usage: pstack-seat MODEL WORKTREE BRIEF-FILE REPORT-FILE [--read-only]
+
+Runs one outside review seat in WORKTREE: MODEL is given the text of BRIEF-FILE, works
+non-interactively, and its final answer is written to REPORT-FILE. --read-only is for
+a seat that only reads and judges.
+
+It runs only where the worktree's origin is a GitHub repo whose owner is listed in
+~/.config/pstack-seat/eligible-owners (one owner per line). A worktree under /tmp or
+TMPDIR is refused, because a seat's sandbox can write there and seats could touch each
+other.
+
+Exit status:
+  0  the seat ran and wrote REPORT-FILE
+  2  bad arguments
+  3  not eligible: nothing was run
+  4  the model's usage limit is hit
+  5  the model's CLI is not signed in; the message names the command that signs it in
+  1  (or anything else) the seat failed
+EOF
+}
+
+# die STATUS MESSAGE...
+die() {
+  local status=$1; shift
+  echo "$PROGRAM: $*" >&2
+  exit "$status"
+}
+
+# The directory's real path, links resolved.
+real_dir() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
+
+# Refuses a worktree at or under a shared temp folder. agy's sandbox lets a seat write to
+# /tmp and to TMPDIR, so a worktree there could be changed by another seat.
+refuse_shared_tmp() {
+  local base real
+  for base in /tmp /private/tmp "${TMPDIR:-}"; do
+    [ -n "$base" ] || continue
+    real=$(real_dir "$base") || continue
+    case $1 in
+      "$real" | "$real"/*)
+        die 3 "not eligible: refusing a worktree under $real, which a seat's sandbox can write to, so seats could touch each other" ;;
+    esac
+  done
+}
+
+# The URL of the worktree's origin remote, or nothing. git answers for a checkout; a jj
+# workspace with no .git of its own is asked through jj, without snapshotting its
+# working copy. git is kept from looking in the folders above the worktree, so a plain
+# folder inside some other checkout does not borrow that checkout's origin.
+origin_url() {
+  local dir=$1 url=
+  url=$(GIT_CEILING_DIRECTORIES=${dir%/*} git -C "$dir" remote get-url origin 2>/dev/null) || url=
+  if [ -z "$url" ]; then
+    url=$(jj --ignore-working-copy -R "$dir" git remote list 2>/dev/null |
+      awk '$1 == "origin" { print $2; exit }') || url=
+  fi
+  printf '%s\n' "$url"
+}
+
+# The owner in a GitHub ssh or https remote URL, or failure for any other URL.
+github_owner() {
+  local scp='^[^/@:]+@github\.com:([A-Za-z0-9][A-Za-z0-9-]*)/[^/]+/?$'
+  local url='^(ssh|https)://([^/@]+@)?github\.com(:[0-9]+)?/([A-Za-z0-9][A-Za-z0-9-]*)/[^/]+/?$'
+  if [[ $1 =~ $scp ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  elif [[ $1 =~ $url ]]; then
+    printf '%s\n' "${BASH_REMATCH[4]}"
+  else
+    return 1
+  fi
+}
+
+lowercase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Succeeds when the owner is a line of the allowlist, in any case. A # starts a comment.
+owner_listed() {
+  local owner line
+  owner=$(lowercase "$1")
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%%#*}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [ -n "$line" ] || continue
+    [ "$(lowercase "$line")" = "$owner" ] && return 0
+  done <"$OWNERS_FILE"
+  return 1
+}
+
+# Exits 3 unless an outside seat may run in the worktree at $1, a real path.
+require_eligible() {
+  local wt=$1 url owner
+  refuse_shared_tmp "$wt"
+  url=$(origin_url "$wt")
+  [ -n "$url" ] || die 3 "not eligible: no origin remote in $worktree"
+  owner=$(github_owner "$url") ||
+    die 3 "not eligible: origin is not a GitHub remote: $(printf '%s' "$url" | sed 's|//[^/@]*@|//|')"
+  [ -f "$OWNERS_FILE" ] || die 3 "not eligible: no allowlist at $OWNERS_FILE"
+  owner_listed "$owner" || die 3 "not eligible: owner $owner is not on $OWNERS_FILE"
+}
+
+model= worktree= brief= report= read_only=0 count=0
+for arg in "$@"; do
+  case $arg in
+    -h | --help) usage; exit 0 ;;
+    --read-only) read_only=1 ;;
+    -*) die 2 "unknown option: $arg" ;;
+    *)
+      count=$((count + 1))
+      case $count in
+        1) model=$arg ;;
+        2) worktree=$arg ;;
+        3) brief=$arg ;;
+        4) report=$arg ;;
+        *) usage >&2; exit 2 ;;
+      esac ;;
+  esac
+done
+[ "$count" -eq 4 ] || { usage >&2; exit 2; }
+
+[ -d "$worktree" ] || die 2 "not a directory: $worktree"
+[ -f "$brief" ] || die 2 "no brief file: $brief"
+
+wt=$(real_dir "$worktree")
+require_eligible "$wt"
+
+die 1 "eligible, but no runner is wired up yet for $model"
