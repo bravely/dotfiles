@@ -1,0 +1,96 @@
+#!/bin/bash
+# Stand-in for Antigravity's agy CLI, for pstack-seat. The one call modelled is the
+# seat's own, run with the worktree as its working directory:
+#   agy -p BRIEF --model MODEL [--mode MODE] --sandbox --settings JSON --output-format stream-json
+# It answers as the real agy does with that output format: one JSON event per line on
+# stdout, the last of them {"event":"result","result":{...,"status","response"}}. A
+# failure (see `error`) is what agy 1.5.25 does: exit 1, a result event whose status is
+# ERROR and whose `error` says why, and the same text on stderr.
+#
+# Verbs for tests:
+#   answer      stdin becomes the final response (default: "Gemini found nothing.")
+#   empty       the call succeeds with an empty response
+#   denied      stdin names an action agy could not ask permission for, which ends the call
+#               as a success with an empty response
+#   error       stdin is the error text the next calls fail with
+#   noisy       a line that is not JSON comes first on stdout
+#   args        the arguments of the last call, one per line
+#   prompt      the value of -p in the last call, exactly
+#   settings    the value of --settings in the last call
+#   hang        the next calls start a command and wait on it. The command has a process
+#               group of its own, as the real CLI gives one, and outlives its parent.
+#               `pids` is then the stub's process and the command's, one per line
+#   env         the environment of the last call
+#   cwd         the directory the last call ran in
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  local all=("$@") model='' prompt='' sandbox=0 settings='' format=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -p) prompt=$2; shift 2 ;;
+      --model) model=$2; shift 2 ;;
+      --mode) shift 2 ;;
+      --sandbox) sandbox=1; shift ;;
+      --settings) settings=$2; shift 2 ;;
+      --output-format) format=$2; shift 2 ;;
+      *) stub_unexpected "${all[@]}" ;;
+    esac
+  done
+  { [ -n "$prompt" ] && [ -n "$model" ] && [ "$sandbox" -eq 1 ] && [ -n "$settings" ] && [ "$format" = stream-json ]; } ||
+    stub_unexpected "${all[@]}"
+  jq -e . <<<"$settings" >/dev/null || stub_unexpected "${all[@]}"
+
+  printf '%s\n' "${all[@]}" >"$STUB_DIR/args"
+  printf '%s' "$prompt" >"$STUB_DIR/prompt"
+  printf '%s' "$settings" >"$STUB_DIR/settings"
+  pwd -P >"$STUB_DIR/cwd"
+  env >"$STUB_DIR/env"
+  if [ -e "$STUB_DIR/hang" ]; then
+    set -m
+    /bin/sleep 20 &
+    printf '%s\n' "$$" "$!" >"$STUB_DIR/pids"
+    wait
+  fi
+
+  [ ! -e "$STUB_DIR/noisy" ] || echo 'agy: warming up'
+  jq -cn --arg model "$model" --arg cwd "$PWD" \
+    '{event: "init", conversation_id: "c1", init: {model: $model, cwd: $cwd}}'
+  if [ -f "$STUB_DIR/error" ]; then
+    local error
+    error=$(cat "$STUB_DIR/error")
+    jq -cn --arg error "$error" \
+      '{event: "result", result: {conversation_id: "", status: "ERROR", response: "", error: $error}}'
+    echo "error: $error" >&2
+    return 1
+  fi
+  local response='Gemini found nothing.'
+  [ ! -f "$STUB_DIR/answer" ] || response=$(cat "$STUB_DIR/answer")
+  [ ! -e "$STUB_DIR/empty" ] || response=
+  jq -cn --arg text 'partial text' \
+    '{event: "step_update", step_update: {step_index: 1, state: "ACTIVE", step_type: "agent_response", text_delta: $text}}'
+  local denied='[]'
+  if [ -f "$STUB_DIR/denied" ]; then
+    denied=$(jq -cR '[{action: ., display_name: .}]' "$STUB_DIR/denied")
+    response=
+  fi
+  jq -cn --arg response "$response" --argjson denied "$denied" \
+    '{event: "result", result: ({conversation_id: "c1", status: "SUCCESS", response: $response, duration_seconds: 1.5, num_turns: 1} + if $denied == [] then {} else {denied_actions: $denied} end)}'
+}
+
+ctl() {
+  case $1 in
+    answer) cat >"$STUB_DIR/answer" ;;
+    empty) : >"$STUB_DIR/empty" ;;
+    denied) cat >"$STUB_DIR/denied" ;;
+    error) cat >"$STUB_DIR/error" ;;
+    noisy) : >"$STUB_DIR/noisy" ;;
+    hang) : >"$STUB_DIR/hang" ;;
+    args | prompt | settings | cwd | env | pids) cat "$STUB_DIR/$1" ;;
+    *) echo "stub agy: unknown verb: $1" >&2; return 2 ;;
+  esac
+}
+
+stub_main agy "$@"

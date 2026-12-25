@@ -519,7 +519,7 @@ requires by default.
 Each script and template is tested the way it is installed. `chezmoi apply` puts the
 scripts in a throwaway home, and the real `plutil`, `jq`, `git` and `chezmoi` run
 against it, and so does `age`, with a throwaway key each test makes for itself.
-`launchctl`, `claude`, `codex`, `gh`, `brew`, `starship`, `sleep`, `defaults`, `osascript`, `pgrep`,
+`launchctl`, `claude`, `codex`, `agy`, `gh`, `brew`, `starship`, `sleep`, `defaults`, `osascript`, `pgrep`,
 `open` and `rex` are stubs in `test/stubs/`. `launchctl` remembers what is loaded, `gh` answers
 from a route table and records what it was sent, and `defaults` keeps each preferences
 domain in a file.
