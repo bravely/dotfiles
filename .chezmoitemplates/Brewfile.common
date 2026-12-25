@@ -84,8 +84,6 @@ brew "jj"
 brew "jq"
 # Modern load testing tool, using Go and JavaScript
 brew "k6"
-# Access large language models from the command-line
-brew "llm"
 # Keep your Mac's application settings in sync
 brew "mackup"
 # Mac App Store command-line interface
@@ -151,12 +149,16 @@ brew "anomalyco/tap/opencode"
 cask "1password"
 # Command-line interface for 1Password
 cask "1password-cli"
+# Terminal interface for Antigravity agents
+cask "antigravity-cli"
 # Display management tool
 cask "betterdisplay"
 # Anthropic's official Claude AI desktop app
 cask "claude"
 # Anthropic's AI agent desktop app
 cask "claude-duet"
+# OpenAI's coding agent that runs in your terminal
+cask "codex"
 # Voice and text chat software
 cask "discord"
 # App to build and share containerised applications and microservices
