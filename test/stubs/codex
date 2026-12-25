@@ -1,0 +1,73 @@
+#!/bin/bash
+# Stand-in for the Codex CLI, for pstack-seat. The one call modelled is the seat's own:
+#   codex exec -C DIR -m MODEL [-c KEY=VALUE] [--skip-git-repo-check] -o FILE -
+# which, as the real codex does, reads the brief from stdin (the `-` prompt), prints
+# the seat's final message on stdout, and writes it to FILE. The calls, and the
+# directory the stub ran in, are what a test reads back (`calls`, `sent`, `cwd`).
+#
+# Verbs for tests:
+#   answer         stdin becomes the final message (default: "Codex found nothing.")
+#   writes-nothing the seat exits 0 but writes no FILE
+#   error [STATUS] the call prints stdin on stderr and exits STATUS (default 1), as codex
+#                  does when the model turn fails, and leaves FILE empty, as codex does
+#   temp           the last call's TMPDIR and TMPPREFIX, one per line, then "writable" when
+#                  TMPDIR was a folder it could write to
+#   hang        the next calls start a command and wait on it. The command has a process
+#               group of its own, as the real CLI gives one, and outlives its parent.
+#               `pids` is then the stub's process and the command's, one per line
+#   env         the environment of the last call
+#   args        the last call's arguments, one per line
+#   cwd            the directory the last call ran in
+
+# shellcheck source=stub.sh
+. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+
+behave() {
+  [ "${1-}" = exec ] || stub_unexpected "$@"
+  local all=("$@") out='' stdin=0
+  printf '%s\n' "$@" >"$STUB_DIR/args"
+  shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -C | -m | -c) shift 2 ;;
+      -o) out=$2; shift 2 ;;
+      --skip-git-repo-check) shift ;;
+      -) stdin=1; shift ;;
+      *) stub_unexpected "${all[@]}" ;;
+    esac
+  done
+  { [ -n "$out" ] && [ "$stdin" -eq 1 ]; } || stub_unexpected "${all[@]}"
+  stub_capture_stdin
+  pwd -P >"$STUB_DIR/cwd"
+  env >"$STUB_DIR/env"
+  if [ -e "$STUB_DIR/hang" ]; then
+    set -m
+    /bin/sleep 20 &
+    printf '%s\n' "$$" "$!" >"$STUB_DIR/pids"
+    wait
+  fi
+  printf '%s\n' "$TMPDIR" "$TMPPREFIX" >"$STUB_DIR/temp"
+  [ ! -w "$TMPDIR" ] || echo writable >>"$STUB_DIR/temp"
+  if [ -f "$STUB_DIR/error" ]; then
+    : >"$out"
+    cat "$STUB_DIR/error" >&2
+    return "$(cat "$STUB_DIR/error-status")"
+  fi
+  local message='Codex found nothing.'
+  [ ! -f "$STUB_DIR/answer" ] || message=$(cat "$STUB_DIR/answer")
+  echo "$message"
+  [ -e "$STUB_DIR/writes-nothing" ] || echo "$message" >"$out"
+}
+
+ctl() {
+  case $1 in
+    answer) cat >"$STUB_DIR/answer" ;;
+    writes-nothing) : >"$STUB_DIR/writes-nothing" ;;
+    error) echo "${2:-1}" >"$STUB_DIR/error-status"; cat >"$STUB_DIR/error" ;;
+    hang) : >"$STUB_DIR/hang" ;;
+    args | cwd | env | temp | pids) cat "$STUB_DIR/$1" ;;
+    *) echo "stub codex: unknown verb: $1" >&2; return 2 ;;
+  esac
+}
+
+stub_main codex "$@"

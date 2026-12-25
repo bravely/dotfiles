@@ -19,6 +19,9 @@ OWNERS_FILE=${PSTACK_SEAT_OWNERS_FILE:-$HOME/.config/pstack-seat/eligible-owners
 # worktree's own, for the gate and for the git commands the seat runs.
 # shellcheck disable=SC2046 # one name per word
 unset $(git rev-parse --local-env-vars)
+# Codex bills an API key when it finds one and has no login, and a seat runs only on my
+# subscription. BASH_ENV names a file of Claude Code's that a seat's sandbox can't read.
+unset OPENAI_API_KEY CODEX_API_KEY BASH_ENV
 
 usage() {
   cat <<'EOF'
@@ -50,6 +53,13 @@ die() {
   exit "$status"
 }
 
+# die for a seat that has started: it leaves no report, however much of one its CLI wrote
+# first (codex creates an empty file before it knows the turn will fail).
+seat_failed() {
+  rm -f "$report"
+  die "$@"
+}
+
 # The directory's real path, links resolved.
 real_dir() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
 
@@ -65,6 +75,31 @@ refuse_shared_tmp() {
         die 3 "not eligible: refusing a worktree under $real, which a seat's sandbox can write to, so seats could touch each other" ;;
     esac
   done
+}
+
+# Exits 4 when the text a CLI printed as it failed says its usage limit is hit, and 5 when
+# it says the CLI is not signed in. Anything else returns, and the caller fails the seat
+# with 1. The strings are the CLI's own:
+#   codex  openai/codex codex-rs/protocol/src/error.rs (usage limits), codex-rs/exec/
+#          src/lib.rs ("Not logged in. Run `codex login`..."), codex-rs/login/src/auth/
+#          manager.rs (refresh tokens), and codex 0.174.0 with no login, which prints
+#          "unexpected status 401 Unauthorized" instead.
+exit_for_known_failure() {
+  local cli=$1 text=$2 quota signin line
+  case $cli in
+    codex)
+      quota='(hit your usage limit|Quota exceeded|out of credits|hit your spend cap|reached its spend limit|To use Codex with your ChatGPT plan)'
+      signin='(Not logged in|401 Unauthorized|sign in again)'
+      ;;
+  esac
+  if line=$(grep -m 1 -iE "$quota" <<<"$text"); then
+    seat_failed 4 "$cli usage limit hit: ${line:0:300}"
+  fi
+  if grep -qiE "$signin" <<<"$text"; then
+    case $cli in
+      codex) seat_failed 5 "codex is not signed in; run: codex login" ;;
+    esac
+  fi
 }
 
 # The URL of the worktree's origin remote, or nothing. git answers for a checkout; a jj
@@ -122,6 +157,101 @@ require_eligible() {
   owner_listed "$owner" || die 3 "not eligible: owner $owner is not on $OWNERS_FILE"
 }
 
+# The main checkout's .git, when the worktree is a linked one. Nothing for a plain checkout,
+# whose .git is its own, or for a jj workspace with no .git.
+outside_git_store() {
+  local store
+  store=$(GIT_CEILING_DIRECTORIES=${wt%/*} git -C "$wt" rev-parse --path-format=absolute \
+    --git-common-dir 2>/dev/null) || return 0
+  case $store in "$wt"/*) ;; *) printf '%s\n' "$store" ;; esac
+}
+
+# Runs a vendor's CLI from the worktree and returns its status. It runs in the background,
+# because bash holds a signal back until a foreground command ends.
+run_cli() {
+  (cd "$wt" && exec "$@") <&0 &
+  cli_pid=$!
+  wait "$cli_pid"
+}
+
+# Every process started by the one at $1, and by those, one per line.
+descendants() {
+  local pid
+  for pid in $(pgrep -P "$1"); do
+    echo "$pid"
+    descendants "$pid"
+  done
+}
+
+# Ends a seat the caller has given up on: without this the CLI runs on, spending the
+# subscription, and can still write the report. The commands the model started are found
+# one by one, because Codex gives each its own process group and leave it running.
+stop_seat() {
+  trap '' HUP INT TERM
+  if [ -n "$cli_pid" ]; then
+    # shellcheck disable=SC2046 # one process per word
+    kill -TERM "$cli_pid" $(descendants "$cli_pid") 2>/dev/null || true
+    wait "$cli_pid" 2>/dev/null || true
+  fi
+  seat_failed "$1" "stopped"
+}
+
+# Runs the seat through Codex, signed in to my ChatGPT subscription. The brief goes in on
+# stdin, which `-` asks for, so nothing waits on a prompt, and Codex writes its final
+# message to the report. What Codex prints is kept in a log, to look for a usage limit or
+# a missing login in, and passed on to stderr when it is done. A jj workspace has no .git,
+# which Codex refuses to work in unless it is told to, and the gate has already vouched
+# for this folder.
+#
+# Its commands run under a permission profile of the seat's own, because Codex's sandbox
+# modes let a command read every file I can, SSH keys included, and what a command prints
+# goes to OpenAI. The profile has no network, and opens these and nothing else:
+#   write  the worktree, or only read with --read-only, and the seat's own TMPDIR
+#   read   the worktree's .git and the one behind it, the system, developer tools, and
+#          git's settings
+# It closes /tmp, which every seat shares. TMPPREFIX is where zsh, Codex's shell, puts a
+# here document; its default is /tmp. --sandbox is never passed: Codex would use that mode
+# and ignore the profile.
+run_codex() {
+  local access=write rc=0 log git_store paths
+  [ "$read_only" -eq 0 ] || access="read"
+  command -v codex >/dev/null || die 1 "codex is not installed"
+  command -v jq >/dev/null || die 1 "jq is not installed"
+  paths='":minimal"="read",":slash_tmp"="deny",":tmpdir"="write"'
+  paths+=',":workspace_roots"={"."="'$access'",".git"="read"}'
+  paths+=',"/System"="read","/Library/Developer"="read","/opt/homebrew"="read","/usr/local"="read"'
+  paths+=',"~/.local/bin"="read","~/.local/share/mise"="read","~/.config/mise"="read"'
+  paths+=',"~/.config/git"="read","~/.gitconfig"="read","~/.gitignore"="read"'
+  git_store=$(outside_git_store)
+  # A JSON string is a TOML one too.
+  [ -z "$git_store" ] || paths+=,$(jq -n --arg path "$git_store" '$path')'="read"'
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/pstack-seat.XXXXXX")
+  log=$scratch/log
+  mkdir "$scratch/tmp"
+  TMPDIR=$scratch/tmp TMPPREFIX=$scratch/tmp/zsh run_cli codex exec -C "$wt" -m "$model" \
+    -c 'default_permissions="pstack-seat"' \
+    -c "permissions.pstack-seat.filesystem={$paths}" \
+    -c permissions.pstack-seat.network.enabled=false \
+    --skip-git-repo-check -o "$report" - \
+    <"$brief" >"$log" 2>&1 || rc=$?
+  cat "$log" >&2
+  if [ "$rc" -ne 0 ] || [ ! -s "$report" ]; then
+    # The log is a transcript that quotes whatever the seat was shown, errors included.
+    # Codex's own reason for failing is the last line that starts as its errors do.
+    exit_for_known_failure codex "$(awk '/^(ERROR|Error): / { last = $0 } END { print last }' "$log")"
+  fi
+  [ "$rc" -eq 0 ] || seat_failed 1 "codex exec failed (exit $rc)"
+  [ -s "$report" ] || seat_failed 1 "codex exec wrote no report to $report"
+}
+
+# The seat's temp folder and the record of what its CLI printed, removed on the way out.
+scratch=
+trap '[ -z "$scratch" ] || rm -rf "$scratch"' EXIT
+cli_pid=
+trap 'stop_seat 129' HUP
+trap 'stop_seat 130' INT
+trap 'stop_seat 143' TERM
+
 model= worktree= brief= report= read_only=0 count=0
 for arg in "$@"; do
   case $arg in
@@ -141,10 +271,23 @@ for arg in "$@"; do
 done
 [ "$count" -eq 4 ] || { usage >&2; exit 2; }
 
+report_dir=.
+[[ $report != */* ]] || report_dir=${report%/*}/
+{ [ -n "$report" ] && [ ! -d "$report" ] && [ -w "$report_dir" ]; } ||
+  die 2 "cannot write a report to: $report"
+[ ! "$report" -ef "$brief" ] || die 2 "the report would replace the brief: $brief"
+report=$(real_dir "$report_dir")/${report##*/}
+# From here on, a report in place is one this seat wrote.
+rm -f "$report"
+
 [ -d "$worktree" ] || die 2 "not a directory: $worktree"
 [ -f "$brief" ] || die 2 "no brief file: $brief"
 
+case $model in
+  gpt-*) runner=run_codex ;;
+  *) die 2 "unknown model family: $model (a seat is a gpt-* model)" ;;
+esac
+
 wt=$(real_dir "$worktree")
 require_eligible "$wt"
-
-die 1 "eligible, but no runner is wired up yet for $model"
+"$runner"
