@@ -79,17 +79,24 @@ refuse_shared_tmp() {
 
 # Exits 4 when the text a CLI printed as it failed says its usage limit is hit, and 5 when
 # it says the CLI is not signed in. Anything else returns, and the caller fails the seat
-# with 1. The strings are the CLI's own:
+# with 1. The strings are the CLIs' own:
 #   codex  openai/codex codex-rs/protocol/src/error.rs (usage limits), codex-rs/exec/
 #          src/lib.rs ("Not logged in. Run `codex login`..."), codex-rs/login/src/auth/
 #          manager.rs (refresh tokens), and codex 0.174.0 with no login, which prints
 #          "unexpected status 401 Unauthorized" instead.
+#   agy    1.5.25's changelog and binary (usage limits, "authentication expired; please
+#          sign in again", "Please sign in..."), and a run with no login, which ends in
+#          "authentication failed or timed out" after agy waits a minute for a sign-in.
 exit_for_known_failure() {
   local cli=$1 text=$2 quota signin line
   case $cli in
     codex)
       quota='(hit your usage limit|Quota exceeded|out of credits|hit your spend cap|reached its spend limit|To use Codex with your ChatGPT plan)'
       signin='(Not logged in|401 Unauthorized|sign in again)'
+      ;;
+    agy)
+      quota='usage limit|exhausted your (quota|capacity)|prepaid balance|RESOURCE_EXHAUSTED'
+      signin='authentication (failed or timed out|required|expired)|Please sign in|not signed in'
       ;;
   esac
   if line=$(grep -m 1 -iE "$quota" <<<"$text"); then
@@ -98,6 +105,7 @@ exit_for_known_failure() {
   if grep -qiE "$signin" <<<"$text"; then
     case $cli in
       codex) seat_failed 5 "codex is not signed in; run: codex login" ;;
+      agy) seat_failed 5 "agy is not signed in; run: agy" ;;
     esac
   fi
 }
@@ -185,7 +193,7 @@ descendants() {
 
 # Ends a seat the caller has given up on: without this the CLI runs on, spending the
 # subscription, and can still write the report. The commands the model started are found
-# one by one, because Codex gives each its own process group and leave it running.
+# one by one, because both CLIs give each its own process group and leave it running.
 stop_seat() {
   trap '' HUP INT TERM
   if [ -n "$cli_pid" ]; then
@@ -244,6 +252,60 @@ run_codex() {
   [ -s "$report" ] || seat_failed 1 "codex exec wrote no report to $report"
 }
 
+# Runs the seat through Antigravity's agy, signed in to my Google AI Pro subscription,
+# from the worktree. --sandbox with proceed-in-sandbox lets the model run commands inside
+# agy's terminal sandbox (no network, writes only to the worktree and temp folders) and
+# leaves anything outside it to agy's own permission prompt, which print mode refuses.
+# --dangerously-skip-permissions is never passed. agy has no output-file flag, so the
+# stream-json events are read for the last `result` event, whose `response` is the answer.
+#
+# The model can still ask for one command to run outside the sandbox (BypassSandbox), and
+# agy approves the ones it thinks safe, curl included, without a prompt. No setting turns
+# that off. A hook in ~/.gemini/config/hooks.json refuses it whenever PSTACK_SEAT is set.
+#
+# agy asks before it reads a .git, even the worktree's own, and print mode ends the whole
+# run on a question it cannot ask. So read_file is allowed on the worktree.
+# In a linked worktree, git reads the main checkout's .git, which agy's terminal sandbox
+# hides until it is allowed too. The rule opens it for reading only.
+#
+# --read-only denies write_file on the worktree's real path. agy's permission rules also
+# mount a denied path read-only inside the terminal sandbox, so the model can neither
+# edit the worktree with its tools nor write to it from a command; both were tried.
+# `--mode plan` is not used: it makes the model write a plan and ask for approval.
+run_agy() {
+  local prompt settings git_store rc=0 result status error response denied
+  command -v agy >/dev/null || die 1 "agy is not installed"
+  command -v jq >/dev/null || die 1 "jq is not installed"
+  jq -e 'has("pstack-seat-stays-sandboxed")' "$HOME/.gemini/config/hooks.json" >/dev/null 2>&1 ||
+    die 1 "agy has no hook to keep a seat in its sandbox; run: chezmoi apply"
+  git_store=$(outside_git_store)
+  settings=$(jq -cn --arg wt "$wt" --arg git_store "$git_store" --argjson read_only "$read_only" '{
+    enableTerminalSandbox: true,
+    toolPermission: "proceed-in-sandbox",
+    permissions: ({allow: [$wt, $git_store | select(. != "") | "read_file(\(.))"]}
+      + if $read_only == 1 then {deny: ["write_file(\($wt))"]} else {} end)
+  }')
+  prompt=$(cat "$brief")
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/pstack-seat.XXXXXX")
+  PSTACK_SEAT=1 run_cli agy -p "$prompt" --model "$model" --sandbox --settings "$settings" \
+    --output-format stream-json </dev/null >"$scratch/events" || rc=$?
+  result=$(jq -cRs \
+    'split("\n") | map(fromjson? | select(type == "object" and .event == "result")) | last // empty' \
+    "$scratch/events")
+  status=$(jq -r '.result.status // empty' <<<"$result")
+  error=$(jq -r '.result.error // empty' <<<"$result")
+  if [ "$rc" -ne 0 ] || { [ -n "$status" ] && [ "$status" != SUCCESS ]; }; then
+    exit_for_known_failure agy "$error"
+    seat_failed 1 "agy failed (exit $rc)${error:+: ${error%%$'\n'*}}"
+  fi
+  response=$(jq -r '.result.response // empty' <<<"$result")
+  if [ -z "$response" ]; then
+    denied=$(jq -r '[.result.denied_actions[]?.action] | unique | join(", ")' <<<"$result")
+    seat_failed 1 "${denied:+agy stopped at an action it may not take: }${denied:-agy sent no response}"
+  fi
+  printf '%s\n' "$response" >"$report"
+}
+
 # The seat's temp folder and the record of what its CLI printed, removed on the way out.
 scratch=
 trap '[ -z "$scratch" ] || rm -rf "$scratch"' EXIT
@@ -285,7 +347,8 @@ rm -f "$report"
 
 case $model in
   gpt-*) runner=run_codex ;;
-  *) die 2 "unknown model family: $model (a seat is a gpt-* model)" ;;
+  gemini-*) runner=run_agy ;;
+  *) die 2 "unknown model family: $model (a seat is a gpt-* or gemini-* model)" ;;
 esac
 
 wt=$(real_dir "$worktree")

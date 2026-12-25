@@ -326,7 +326,8 @@ suite_build() {
   chezmoi_config
   mkdir -p "$golden"
   chezmoi_apply --destination "$golden" \
-    "$golden/.local/bin" "$golden/.claude/statusline.sh" "$golden/.claude/shell-env.sh"
+    "$golden/.local/bin" "$golden/.claude/statusline.sh" "$golden/.claude/shell-env.sh" \
+    "$golden/.gemini"
   ln -s "$tools/claude" "$golden/.local/bin/claude"
   # The npm packages jjw-cmd imports, fetched here, outside the seatbelt: the suite's one use
   # of the network. Each test's Deno cache links to them (sandbox_init), so jjw-cmd loads

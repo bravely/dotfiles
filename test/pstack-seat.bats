@@ -55,6 +55,7 @@ passes_the_gate() {
 # A call that was refused: no CLI was run and no report was written.
 ran_nothing() {
   [ -z "$(stub codex calls)" ]
+  [ -z "$(stub agy calls)" ]
   [ ! -e "$HOME/report.md" ]
 }
 
@@ -101,11 +102,13 @@ ran_nothing() {
 
 @test "usage: a report path that cannot be written exits 2 before anything runs" {
   repo=$(checkout dev/x git@github.com:bravely/x.git)
-  for bad in "$HOME/nowhere/report.md" "$HOME" ''; do
-    run pstack-seat gpt-6.2-sol "$repo" "$HOME/brief.md" "$bad"
-    [ "$status" -eq 2 ]
-    [[ $output == *"cannot write a report to"* ]] || false
-    ran_nothing
+  for model in gpt-6.2-sol gemini-4-neon-medium; do
+    for bad in "$HOME/nowhere/report.md" "$HOME" ''; do
+      run pstack-seat "$model" "$repo" "$HOME/brief.md" "$bad"
+      [ "$status" -eq 2 ]
+      [[ $output == *"cannot write a report to"* ]] || false
+      ran_nothing
+    done
   done
 }
 
@@ -532,7 +535,7 @@ $HOME/report.md
   ran_nothing
 }
 
-@test "a model that is not gpt-* is an unknown family: exit 2, and nothing runs, eligible repo or not" {
+@test "a model that is neither gpt-* nor gemini-* is an unknown family: exit 2, and nothing runs, eligible repo or not" {
   repo=$(checkout dev/x git@github.com:bravely/x.git)
   run pstack-seat claude-opus-5-5 "$repo" "$HOME/brief.md" "$HOME/report.md"
   [ "$status" -eq 2 ]
@@ -543,6 +546,205 @@ $HOME/report.md
   ran_nothing
 }
 
+# gemini seats: agy -p
+
+# gemini_seat WORKTREE [ARGS...]: one gemini seat on WORKTREE, briefed by ~/brief.md.
+gemini_seat() {
+  pstack-seat gemini-4-neon-medium "$1" "$HOME/brief.md" "$HOME/report.md" "${@:2}"
+}
+
+@test "gemini: a seat runs agy -p in the worktree, sandboxed, and writes the final response as the report" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy answer <<<'The off-by-one is in slug.py.'
+  run gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+  [ "$(stub agy args)" = "-p
+Break this change.
+--model
+gemini-4-neon-medium
+--sandbox
+--settings
+{\"enableTerminalSandbox\":true,\"toolPermission\":\"proceed-in-sandbox\",\"permissions\":{\"allow\":[\"read_file($repo)\"]}}
+--output-format
+stream-json" ]
+  [ "$(stub agy cwd)" = "$repo" ]
+  [ "$(cat "$HOME/report.md")" = 'The off-by-one is in slug.py.' ]
+}
+
+@test "gemini: --read-only denies writes to the worktree, for agy's tools and its sandboxed shell, and nothing else changes" {
+  repo=$(checkout 'dev/a b"c' git@github.com:bravely/x.git)
+  run gemini_seat "$repo" --read-only
+  [ "$status" -eq 0 ]
+  [ "$(stub agy settings | jq -r '.permissions.deny | join("|")')" = "write_file($repo)" ]
+  [ "$(stub agy settings | jq -c 'del(.permissions)')" = '{"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox"}' ]
+  [ "$(stub agy args | head -n 6)" = "$(printf '%s\n' -p 'Break this change.' --model gemini-4-neon-medium --sandbox --settings)" ]
+  [ -z "$(stub agy args | grep -x -e --mode || true)" ]
+}
+
+# agy asks before it reads a .git, and print mode ends the whole run on a question.
+@test "gemini: the seat may read all of its worktree, .git included, read-only or not" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  run gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+  [ "$(stub agy settings | jq -c .permissions)" = "{\"allow\":[\"read_file($repo)\"]}" ]
+  run gemini_seat "$repo" --read-only
+  [ "$status" -eq 0 ]
+  [ "$(stub agy settings | jq -c .permissions.allow)" = "[\"read_file($repo)\"]" ]
+}
+
+# A linked worktree's history and index are in the main checkout's .git.
+@test "gemini: a linked worktree's seat may read the .git behind it, and still not write there" {
+  main=$(checkout dev/x git@github.com:bravely/x.git)
+  in_sandbox git -C "$main" -c user.name=T -c user.email=t@dotfiles.test commit -q --allow-empty -m first
+  in_sandbox git -C "$main" worktree add -q "$HOME/dev/linked"
+  run gemini_seat "$HOME/dev/linked" --read-only
+  [ "$status" -eq 0 ]
+  [ "$(stub agy settings | jq -r '.permissions.allow[]')" = "read_file($HOME/dev/linked)
+read_file($main/.git)" ]
+  [ "$(stub agy settings | jq -r '.permissions.deny[]')" = "write_file($HOME/dev/linked)" ]
+}
+
+@test "gemini: a seat agy ended because it could not ask permission says which action it was" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy denied <<<write_file
+  run gemini_seat "$repo"
+  [ "$status" -eq 1 ]
+  [[ $output == *"agy stopped at an action it may not take: write_file"* ]] || false
+  [ ! -e "$HOME/report.md" ]
+}
+
+@test "gemini: nothing is auto-approved outside the sandbox" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  run gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+  [[ $(stub agy args) != *dangerously* ]] || false
+  [[ $(stub agy args) != *always-proceed* ]] || false
+}
+
+# agy_hook PSTACK_SEAT ARGS-JSON: the decision the deployed hook gives agy on a command.
+agy_hook() {
+  local command
+  command=$(jq -r '.[].PreToolUse[] | select(.matcher == "run_command") | .hooks[].command' \
+    "$HOME/.gemini/config/hooks.json")
+  jq -cn --argjson args "$2" '{toolCall: {name: "run_command", args: $args}}' |
+    in_sandbox PSTACK_SEAT="$1" sh -c "$command" | jq -r .decision
+}
+
+@test "gemini: a seat may not run a command outside the sandbox, and my own agy still may" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  run gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+  seat=$(stub agy env | sed -n 's/^PSTACK_SEAT=//p')
+  [ "$(agy_hook "$seat" '{"CommandLine":"curl x","BypassSandbox":true}')" = deny ]
+  [ "$(agy_hook "$seat" '{"CommandLine":"ls","BypassSandbox":false}')" = allow ]
+  [ "$(agy_hook "$seat" '{"CommandLine":"ls"}')" = allow ]
+  [ "$(agy_hook '' '{"CommandLine":"curl x","BypassSandbox":true}')" = allow ]
+}
+
+@test "gemini: without the hook that keeps it sandboxed, a seat does not start" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  echo '{}' >"$HOME/.gemini/config/hooks.json"
+  run gemini_seat "$repo"
+  [ "$status" -eq 1 ]
+  [[ $output == *"run: chezmoi apply"* ]] || false
+  ran_nothing
+  rm "$HOME/.gemini/config/hooks.json"
+  run gemini_seat "$repo"
+  [ "$status" -eq 1 ]
+  ran_nothing
+}
+
+@test "gemini: a multi-line brief with quotes and a leading dash reaches agy as -p's value, whole" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  printf -- '- find bugs in "slug.py"\nand $HOME `x` stay literal\n\nlast line' >"$HOME/brief.md"
+  run gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+  [ "$(stub agy prompt)" = "$(cat "$HOME/brief.md")" ]
+}
+
+@test "gemini: the seat runs in the worktree's real path" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  ln -s "$repo" "$HOME/link-to-x"
+  run gemini_seat "$HOME/link-to-x"
+  [ "$status" -eq 0 ]
+  [ "$(stub agy cwd)" = "$repo" ]
+}
+
+@test "gemini: a relative brief is the caller's file, not the worktree's" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  echo 'A different file that shares the name.' >"$repo/brief.md"
+  cd "$HOME"
+  run pstack-seat gemini-4-neon-medium "$repo" brief.md report.md
+  [ "$status" -eq 0 ]
+  [ "$(stub agy prompt)" = 'Break this change.' ]
+  [ "$(cat "$HOME/report.md")" = 'Gemini found nothing.' ]
+}
+
+@test "gemini: a report is the last result event, and a line that is not JSON is ignored" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy noisy
+  stub agy answer <<<$'Line one.\nLine two.'
+  run gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/report.md")" = $'Line one.\nLine two.' ]
+}
+
+@test "gemini: the seat's own stdout stays empty: the stream agy prints is read, not passed on" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  run --separate-stderr gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "gemini: an agy that fails fails the seat with 1, and says why" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy error <<<'invalid model selection: model nope is not recognized'
+  run gemini_seat "$repo"
+  [ "$status" -eq 1 ]
+  [[ $output == *"agy failed (exit 1): invalid model selection: model nope is not recognized"* ]] || false
+  [ ! -e "$HOME/report.md" ]
+}
+
+@test "gemini: an empty response fails the seat" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy empty
+  run gemini_seat "$repo"
+  [ "$status" -eq 1 ]
+  [[ $output == *"agy sent no response"* ]] || false
+  [ ! -e "$HOME/report.md" ]
+}
+
+@test "gemini: a report left by an earlier seat is not left standing when this one fails" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  echo 'stale findings' >"$HOME/report.md"
+  stub agy error <<<'boom'
+  run gemini_seat "$repo"
+  [ "$status" -eq 1 ]
+  [ ! -e "$HOME/report.md" ]
+}
+
+@test "gemini: with no agy installed the seat fails with 1 and says so" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  hide agy
+  run gemini_seat "$repo"
+  [ "$status" -eq 1 ]
+  [[ $output == *"agy is not installed"* ]] || false
+}
+
+@test "gemini: the seat does not run for a repo that is not eligible" {
+  repo=$(checkout dev/x git@github.com:someone-else/x.git)
+  run gemini_seat "$repo"
+  [ "$status" -eq 3 ]
+  ran_nothing
+}
+
+@test "gemini: a jj workspace with no .git is a fine place for a seat" {
+  repo=$(jj_workspace dev/x git@github.com:bravely/x.git)
+  run gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+  [ "$(stub agy cwd)" = "$repo" ]
+}
+
 # Failures that mean something: a usage limit (4) and a CLI that is not signed in (5).
 #
 # The text each test feeds the stubs is the text the CLIs print, from their own sources:
@@ -551,6 +753,8 @@ $HOME/report.md
 #          CODEX_API_KEY."), codex-rs/login/src/auth/manager.rs (the refresh-token
 #          messages), and a run of codex 0.174.0 with an empty CODEX_HOME (the 401
 #          lines, which that release prints instead of "Not logged in").
+#   agy    1.5.25: `agy changelog`, the strings in its binary, and a run with an empty
+#          HOME (the result event's "authentication failed or timed out").
 
 @test "codex: a usage limit exits 4 and says what codex said" {
   repo=$(checkout dev/x git@github.com:bravely/x.git)
@@ -673,14 +877,77 @@ ERROR: stream disconnected before completion"
   [ -z "$(ls -A "$SANDBOX/tmp")" ]
 }
 
+@test "agy: a usage limit exits 4 and says what agy said" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy error <<<'5-hour usage limit reached'
+  run gemini_seat "$repo"
+  [ "$status" -eq 4 ]
+  [[ $output == *"agy usage limit hit: 5-hour usage limit reached"* ]] || false
+  [ ! -e "$HOME/report.md" ]
+}
+
+@test "agy: every other way the account is out of quota exits 4" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  for message in \
+    'Usage limit reached' \
+    '5-hour third-party usage limit reached' \
+    'You have exhausted your quota on this model.' \
+    "Your organization's prepaid balance is insufficient. Contact your administrator to add funds." \
+    'rpc error: code = RESOURCE_EXHAUSTED desc = quota exceeded'; do
+    stub agy error <<<"$message"
+    run gemini_seat "$repo"
+    [ "$status" -eq 4 ]
+  done
+}
+
+@test "agy: not signed in exits 5 and names agy" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy error <<<'authentication failed or timed out'
+  run gemini_seat "$repo"
+  [ "$status" -eq 5 ]
+  [[ $output == *"agy is not signed in; run: agy"* ]] || false
+  [ ! -e "$HOME/report.md" ]
+}
+
+@test "agy: the other ways it says it is signed out exit 5" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  for message in \
+    'Authentication required. Please visit the URL to log in' \
+    'authentication expired; please sign in again' \
+    'Please sign in to view available models. Launch the CLI without arguments to sign in.'; do
+    stub agy error <<<"$message"
+    run gemini_seat "$repo"
+    [ "$status" -eq 5 ]
+  done
+}
+
+@test "agy: any other failure still exits 1, with no report" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy error <<<'invalid model selection (--model "nope" --effort ""): model nope is not recognized'
+  run gemini_seat "$repo"
+  [ "$status" -eq 1 ]
+  [ ! -e "$HOME/report.md" ]
+}
+
+@test "agy: a seat that worked is not a failure for what its answer quotes" {
+  repo=$(checkout dev/x git@github.com:bravely/x.git)
+  stub agy answer <<<'The diff adds "5-hour usage limit reached" and "Please sign in".'
+  run gemini_seat "$repo"
+  [ "$status" -eq 0 ]
+}
+
 # With an API key in its environment and no login, codex bills the key.
 @test "a seat runs on my subscription and its own shell: no API key or BASH_ENV reaches it" {
   repo=$(checkout dev/x git@github.com:bravely/x.git)
-  run in_sandbox OPENAI_API_KEY=sk-1 CODEX_API_KEY=sk-2 BASH_ENV=/dev/null \
-    "$SUITE_HOME/.local/bin/pstack-seat" gpt-6.2-sol "$repo" "$HOME/brief.md" "$HOME/report.md"
-  [ "$status" -eq 0 ]
-  [ -n "$(stub codex env)" ]
-  [ -z "$(stub codex env | grep -E '^(OPENAI_API_KEY|CODEX_API_KEY|BASH_ENV)=')" ]
+  for model in gpt-6.2-sol gemini-4-neon-medium; do
+    run in_sandbox OPENAI_API_KEY=sk-1 CODEX_API_KEY=sk-2 BASH_ENV=/dev/null \
+      "$SUITE_HOME/.local/bin/pstack-seat" "$model" "$repo" "$HOME/brief.md" "$HOME/report.md"
+    [ "$status" -eq 0 ]
+  done
+  for cli in codex agy; do
+    [ -n "$(stub "$cli" env)" ]
+    [ -z "$(stub "$cli" env | grep -E '^(OPENAI_API_KEY|CODEX_API_KEY|BASH_ENV)=')" ]
+  done
 }
 
 # stopping: a caller that gives up on a seat sends pstack-seat a signal
@@ -698,16 +965,19 @@ stopped_seat() {
 
 @test "stopping a seat stops its CLI and what the CLI was running, and leaves no report" {
   repo=$(checkout dev/x git@github.com:bravely/x.git)
-  stub codex hang
-  for signal in TERM HUP; do
-    case $signal in TERM) expected=143 ;; HUP) expected=129 ;; esac
-    rm -f "$STUB_STATE/codex/pids"
-    run stopped_seat gpt-6.2-sol "$signal" "$STUB_STATE/codex/pids"
-    [ "$output" = "$expected" ]
-    for pid in $(stub codex pids); do
-      run ! kill -0 "$pid"
+  for cli in codex agy; do
+    case $cli in codex) model=gpt-6.2-sol ;; agy) model=gemini-4-neon-medium ;; esac
+    stub "$cli" hang
+    for signal in TERM HUP; do
+      case $signal in TERM) expected=143 ;; HUP) expected=129 ;; esac
+      rm -f "$STUB_STATE/$cli/pids"
+      run stopped_seat "$model" "$signal" "$STUB_STATE/$cli/pids"
+      [ "$output" = "$expected" ]
+      for pid in $(stub "$cli" pids); do
+        run ! kill -0 "$pid"
+      done
+      [ ! -e "$HOME/report.md" ]
+      [ -z "$(ls -A "$SANDBOX/tmp")" ]
     done
-    [ ! -e "$HOME/report.md" ]
-    [ -z "$(ls -A "$SANDBOX/tmp")" ]
   done
 }
