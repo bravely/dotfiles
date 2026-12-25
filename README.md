@@ -151,6 +151,19 @@ In order. Each step depends on the ones before it.
     only; it doesn't load jake-mode's CLAUDE.md. chezmoi skips the repo's `.claude/`,
     so none of it is installed into `~/.claude`.
 
+14. **Sign in to Codex and Antigravity**, so pstack's review panels can give a seat to
+    GPT and one to Gemini. Each sign-in opens a browser once:
+
+    ```sh
+    codex login
+    agy
+    ```
+
+    Sign in to Codex with the ChatGPT account. Sign in to `agy` with the Legacy account,
+    the one that holds the AI Pro plan, then quit it. chezmoi has already set Codex to
+    keep its login in the keychain (`dot_codex/modify_config.toml`). Until both are
+    signed in, `pstack-seat` fails those seats and names the command to run.
+
 mise's global tool list, `~/.config/mise/config.toml`, is in this repo too, so `chezmoi apply`
 writes it. On the apply after that file changes, `run_onchange_after_mise-install.sh.tmpl`
 runs `mise install` to fetch the runtimes it names. A failed install fails the apply, and the

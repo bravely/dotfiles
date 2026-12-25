@@ -1,0 +1,11 @@
+#!/bin/sh
+# chezmoi passes Codex's current config.toml on stdin and writes back what this prints.
+# Codex writes its own settings here, so this sets only the login store and keeps every
+# other line. The setting goes first, where it is a top-level key whatever follows it,
+# and an earlier one above the first table is dropped.
+awk '
+  BEGIN { print "cli_auth_credentials_store = \"keyring\"" }
+  /^[ \t]*\[/ { in_table = 1 }
+  !in_table && /^[ \t]*cli_auth_credentials_store[ \t]*=/ { next }
+  { print }
+'
