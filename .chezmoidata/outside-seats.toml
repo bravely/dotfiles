@@ -1,0 +1,6 @@
+# Where an outside seat may run: a non-Claude model, through its vendor's own CLI, on a
+# worktree whose GitHub origin is owned by one of these accounts or organizations. A
+# repo anywhere else gets Claude seats only. dot_config/pstack-seat/eligible-owners.tmpl
+# renders this list for `pstack-seat` to read.
+[outsideSeats]
+eligibleOwners = ["bravely"]

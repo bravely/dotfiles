@@ -5,7 +5,7 @@
 #   setup / teardown   build a sandbox and check that no stub saw a call it does not
 #                      model. A file with its own setup() calls sandbox_init in it.
 #   claude-rc, gh-repo-profile, brewfile-sync, jjw-cmd, soundsource-export, statusline,
-#   ssh-keygen-sk, machine-key
+#   ssh-keygen-sk, machine-key, pstack-seat
 #                      functions named after the scripts, which run the script as
 #                      chezmoi installs it, inside the sandbox. `run claude-rc ensure`
 #                      reads as the command line.
@@ -186,6 +186,7 @@ jj-sync()         { in_sandbox "$SUITE_HOME/.local/bin/jj-sync" "$@"; }
 soundsource-export() { in_sandbox "$SUITE_HOME/.local/bin/soundsource-export" "$@"; }
 ssh-keygen-sk()    { in_sandbox "$SUITE_HOME/.local/bin/ssh-keygen-sk" "$@"; }
 machine-key()      { in_sandbox "$SUITE_HOME/.local/bin/machine-key" "$@"; }
+pstack-seat()      { in_sandbox "$SUITE_HOME/.local/bin/pstack-seat" "$@"; }
 statusline()      { in_sandbox "$SUITE_HOME/.claude/statusline.sh" "$@"; }
 
 # age_identity FILE: makes FILE (mode 600) a new age identity, the kind 1Password hands
