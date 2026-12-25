@@ -1,8 +1,11 @@
 #!/bin/bash
-# Stand-in for pgrep, for the scripts that ask whether an app is running. The one call
+# Stand-in for pgrep, for the scripts that ask whether an app is running. The call
 # modelled is `pgrep -x NAME`: it prints a pid and exits 0 when a process by exactly
 # that name is running, and exits 1 with nothing printed when none is. The real pgrep
 # would answer for the real machine's processes. Nothing is running until a test says so.
+#
+# `pgrep -P PID` is the exception: it asks for the children of a process the test itself
+# started, so the real pgrep answers.
 #
 # osascript (asked to quit an app) and open (asked to start one) change what is
 # running through this stub's own verbs, so the three agree.
@@ -16,6 +19,10 @@
 . "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
 
 behave() {
+  if [ $# -eq 2 ] && [ "$1" = -P ]; then
+    /usr/bin/pgrep -P "$2"
+    return
+  fi
   [ $# -eq 2 ] && [ "$1" = -x ] || stub_unexpected "$@"
   grep -qxF -- "$2" "$STUB_DIR/running" 2>/dev/null || return 1
   echo 4242
