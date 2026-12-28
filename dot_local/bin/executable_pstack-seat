@@ -14,9 +14,9 @@ const usage = `Usage: pstack-seat MODEL WORKTREE BRIEF-FILE REPORT-FILE [--read-
 Gives MODEL, a gpt-* or gemini-* model, the text of BRIEF-FILE to work on in WORKTREE, and
 writes its final answer to REPORT-FILE. With --read-only it can't change the worktree.
 
-It runs only where the worktree's origin is a GitHub repo that is public, or whose owner is
-listed in ~/.config/pstack-seat/eligible-owners. It never runs under /tmp or TMPDIR, where
-another seat could write.
+It runs only where the worktree's origin is a GitHub repo that is public, that has an open
+source license, or whose owner is listed in ~/.config/pstack-seat/eligible-owners. It never
+runs under /tmp or TMPDIR, where another seat could write.
 
 Exit status:
   0  REPORT-FILE has the seat's answer; after any other status it is empty or untouched

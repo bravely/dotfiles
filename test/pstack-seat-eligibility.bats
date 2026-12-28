@@ -52,7 +52,24 @@ is_refused() {
     repo=$(checkout "dev/$n" "$url")
     is_eligible "$repo"
   done
-  [ "$(stub gh calls | sort -u)" = 'api --hostname github.com repos/someone-else/some.repo --jq .visibility' ]
+  [[ $(stub gh calls | sort -u) == 'api --hostname github.com repos/someone-else/some.repo '* ]] || false
+}
+
+@test "eligible: a private repo with an open source license" {
+  repo=$(checkout dev/x git@github.com:someone-else/x.git)
+  for license in MIT Apache-2.0 GPL-3.0; do
+    stub gh route repo <<<"{\"visibility\": \"private\", \"license\": {\"spdx_id\": \"$license\"}}"
+    is_eligible "$repo"
+  done
+}
+
+# NOASSERTION is GitHub's answer for a license it doesn't recognise. CC-BY-4.0 isn't for software.
+@test "not eligible: a private repo whose license is missing, unknown or not open source" {
+  repo=$(checkout dev/x git@github.com:someone-else/x.git)
+  for license in null '{"spdx_id": null}' '{"spdx_id": "NOASSERTION"}' '{"spdx_id": "CC-BY-4.0"}'; do
+    stub gh route repo <<<"{\"visibility\": \"private\", \"license\": $license}"
+    is_refused "$repo"
+  done
 }
 
 @test "eligible: a listed owner's repo, without asking GitHub" {
@@ -60,7 +77,7 @@ is_refused() {
   is_eligible "$(checkout dev/x git@github.com:bravely/x.git)"
 }
 
-@test "not eligible: a repo GitHub does not call public" {
+@test "not eligible: an unlicensed repo GitHub does not call public" {
   repo=$(checkout dev/x git@github.com:someone-else/x.git)
   for visibility in private internal; do
     stub gh route repo <<<"{\"visibility\": \"$visibility\"}"

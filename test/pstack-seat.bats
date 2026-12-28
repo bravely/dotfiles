@@ -2,8 +2,8 @@
 #
 # Tests for dot_local/bin/executable_pstack-seat, which runs one outside review seat (a
 # non-Claude model, through its vendor's own CLI) in a worktree, and only in a repo that is
-# public on GitHub or whose origin owner is on the allowlist chezmoi renders into
-# ~/.config/pstack-seat. The script runs as chezmoi installs it, with the real git and
+# public on GitHub, is open source, or whose origin owner is on the allowlist chezmoi renders
+# into ~/.config/pstack-seat. The script runs as chezmoi installs it, with the real git and
 # stand-ins for gh and the two CLIs, against fixture repos in the sandbox (harness.bash).
 
 bats_require_minimum_version 1.5.0
