@@ -2,7 +2,7 @@
 # `inherit-parent` or `auto` as a value: the role runs on the parent chat model (omit Task `model`). Alias entries in a panel list still count toward its fan-out.
 # budget: large (xhigh)
 # Managed by dotfiles (private_dot_claude/rules/pstack-models.md). Copy a /setup-pstack change back there, or the next chezmoi apply undoes it.
-# A gpt-* or gemini-* entry is an outside seat, run through pstack-seat. In a repo that is not eligible it runs on Claude instead.
+# A gpt-* or gemini-* entry is an outside seat. Before starting a panel that has one, load the `pstack-outside-seats` skill: it runs through pstack-seat, not the Agent tool.
 feature, refactoring: sonnet xhigh
 bug-fix: opus xhigh
 perf-issue: opus xhigh
