@@ -1,4 +1,4 @@
-#!/usr/bin/env -S deno run --quiet --no-config --no-prompt --allow-env=HOME,PATH,USER,LOGNAME,SHELL,LANG,TMPDIR --allow-read --allow-write --allow-run=git,codex,agy
+#!/usr/bin/env -S deno run --quiet --no-config --no-prompt --allow-env=HOME,PATH,USER,LOGNAME,SHELL,LANG,TMPDIR --allow-read --allow-write --allow-run=git,gh,codex,agy
 //
 // pstack-seat: run one outside review seat for a pstack panel, a GPT or Gemini model through
 // its vendor's own CLI on my subscription, working in a worktree. It checks that the repo may
@@ -12,9 +12,9 @@ const usage = `Usage: pstack-seat MODEL WORKTREE BRIEF-FILE REPORT-FILE [--read-
 Gives MODEL, a gpt-* or gemini-* model, the text of BRIEF-FILE to work on in WORKTREE, and
 writes its final answer to REPORT-FILE. With --read-only it can't change the worktree.
 
-It runs only where the worktree's origin is a GitHub repo whose owner is listed in
-~/.config/pstack-seat/eligible-owners, and not under /tmp or TMPDIR, where another seat
-could write.
+It runs only where the worktree's origin is a GitHub repo that is public, or whose owner is
+listed in ~/.config/pstack-seat/eligible-owners. It never runs under /tmp or TMPDIR, where
+another seat could write.
 
 Exit status:
   0  REPORT-FILE has the seat's answer; after any other status it is empty or untouched
@@ -43,6 +43,10 @@ const environment = Object.fromEntries(
 
 const home = Deno.env.get("HOME") ?? ""
 
+/** With --allow-run, Deno reports a command that isn't on PATH as one it may not run. */
+const isNotInstalled = (error: unknown) =>
+  error instanceof Deno.errors.NotFound || error instanceof Deno.errors.NotCapable
+
 /** What git prints for a command run in `folder`, or undefined when it fails. */
 async function git(folder: string, ...args: string[]): Promise<string | undefined> {
   const { success, stdout } = await new Deno.Command("git", {
@@ -54,11 +58,27 @@ async function git(folder: string, ...args: string[]): Promise<string | undefine
   return success ? new TextDecoder().decode(stdout).trim() : undefined
 }
 
-/** The owner in a GitHub ssh or https URL, or undefined for any other URL. */
-function githubOwner(url: string): string | undefined {
-  const [, owner] = url.match(/^[\w.-]+@github\.com:([\w-]+)\/[^/]+\/?$/) ??
-    url.match(/^(?:https|ssh):\/\/(?:[\w.~%:-]+@)?github\.com(?::\d+)?\/([\w-]+)\/[^/]+\/?$/) ?? []
-  return owner?.toLowerCase()
+/** The repo in a GitHub ssh or https URL, or undefined for any other URL. */
+function githubRepo(url: string): { owner: string; name: string } | undefined {
+  const [, owner, name] = url.match(/^[\w.-]+@github\.com:([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/) ??
+    url.match(/^(?:https|ssh):\/\/(?:[\w.~%:-]+@)?github\.com(?::\d+)?\/([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/) ?? []
+  return owner && name ? { owner: owner.toLowerCase(), name } : undefined
+}
+
+/** Whether GitHub says the repo is public. False when gh can't tell, and gh prints why. */
+async function isPublic(repo: string): Promise<boolean> {
+  try {
+    const { success, stdout } = await new Deno.Command("gh", {
+      args: ["api", "--hostname", "github.com", `repos/${repo}`, "--jq", ".visibility"],
+      clearEnv: true,
+      env: environment,
+      stderr: "inherit",
+    }).output()
+    return success && new TextDecoder().decode(stdout).trim() === "public"
+  } catch (error) {
+    if (isNotInstalled(error)) return false
+    throw error
+  }
 }
 
 /** Throws unless the repo at `worktree`, a real path, may be sent to another vendor. */
@@ -73,11 +93,13 @@ async function requireEligible(worktree: string): Promise<void> {
   if (await git(worktree, "rev-parse", "--show-toplevel") !== worktree) {
     throw notEligible(`${worktree} is not the top of a git checkout`)
   }
-  const owner = githubOwner(await git(worktree, "remote", "get-url", "origin") ?? "")
-  if (!owner) throw notEligible("the worktree has no origin on GitHub")
+  const repo = githubRepo(await git(worktree, "remote", "get-url", "origin") ?? "")
+  if (!repo) throw notEligible("the worktree has no origin on GitHub")
+  const { owner, name } = repo
   const list = join(home, ".config/pstack-seat/eligible-owners")
   const owners = await Deno.readTextFile(list).catch(() => "")
-  if (!owners.toLowerCase().split("\n").includes(owner)) throw notEligible(`${owner} is not on ${list}`)
+  if (owners.toLowerCase().split("\n").includes(owner) || await isPublic(`${owner}/${name}`)) return
+  throw notEligible(`${owner} is not on ${list}, and gh does not say that ${owner}/${name} is public`)
 }
 
 /** What a CLI's events say: the model's last answer, or why it has none. */
@@ -259,8 +281,7 @@ function start({ command, args, env, stdin }: Cli, cwd: string): Deno.ChildProce
       stdout: "piped",
     }).spawn()
   } catch (error) {
-    // With --allow-run, Deno reports a command that isn't on PATH as one it may not run.
-    if (error instanceof Deno.errors.NotFound || error instanceof Deno.errors.NotCapable) {
+    if (isNotInstalled(error)) {
       throw new Exit(1, `${command} is not installed`)
     }
     throw error

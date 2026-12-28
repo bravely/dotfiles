@@ -1,6 +1,6 @@
 #!/bin/bash
-# Stand-in for the GitHub CLI, for gh-repo-profile, run_after_gh-git-protocol.sh and
-# machine-key.
+# Stand-in for the GitHub CLI, for gh-repo-profile, run_after_gh-git-protocol.sh,
+# machine-key and pstack-seat.
 # For gh-repo-profile it models the API calls the script makes and answers them
 # from a small route table, so a test states the world in GitHub's own JSON and
 # the stub applies --jq like the real gh does.
@@ -22,8 +22,13 @@
 # routes too, keyed by their own path: `user/keys` (authentication) and
 # `user/ssh_signing_keys`, both empty unless a test routes them. A DELETE succeeds.
 
+# pstack-seat passes on only the environment a seat needs, so the stub finds its own state
+# from HOME.
+stub_file=$0
+while [ -L "$stub_file" ]; do stub_file=$(/usr/bin/readlink "$stub_file"); done
+export STUB_STATE=${STUB_STATE:-${HOME%/*}/stub-state} STUB_HOME=${STUB_HOME:-${stub_file%/*}}
 # shellcheck source=stub.sh
-. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+. "$STUB_HOME/stub.sh"
 
 route_file() { echo "$STUB_DIR/routes/${1//\//__}"; }
 
@@ -44,7 +49,7 @@ api() {
   while [ $# -gt 0 ]; do
     case $1 in
       -X) method=$2; shift 2 ;;
-      -H) shift 2 ;;
+      -H | --hostname) shift 2 ;;
       --jq) jq_expr=$2; shift 2 ;;
       --input) input=$2; shift 2 ;;
       --silent) shift ;;
