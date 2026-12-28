@@ -1,6 +1,7 @@
 {
   "env": {
-    "BASH_ENV": "~/.claude/shell-env.sh"
+    "BASH_ENV": "~/.claude/shell-env.sh",
+    "CLAUDE_CODE_PLUGIN_DIRS": "~/.claude/mods"
   },
   "permissions": {
     "allow": [
