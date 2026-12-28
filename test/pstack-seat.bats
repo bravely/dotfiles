@@ -20,15 +20,6 @@ setup() {
   cp "$REPO_ROOT/dot_gemini/config/hooks.json" "$HOME/.gemini/config/hooks.json"
 }
 
-# checkout PATH [ORIGIN-URL]: a git checkout at ~/PATH, with that origin when given.
-# Prints its path.
-checkout() {
-  mkdir -p "$HOME/$1"
-  in_sandbox git -C "$HOME/$1" init -q || return 1
-  [ -z "${2-}" ] || in_sandbox git -C "$HOME/$1" remote add origin "$2" || return 1
-  echo "$HOME/$1"
-}
-
 # seat MODEL WORKTREE [ARGS...]: one seat, briefed by ~/brief.md and reporting to ~/report.md.
 seat() { pstack-seat "$1" "$2" "$HOME/brief.md" "$HOME/report.md" "${@:3}"; }
 gpt() { seat gpt-6.2-sol "$@"; }
@@ -88,145 +79,25 @@ ran_nothing() {
   [ "$(cat "$HOME/brief.md")" = 'Break this change.' ]
 }
 
-# Which repos may send code out
+# Which repos may send code out. pstack-seat-eligibility.bats has the rule itself.
 
-@test "eligible: a GitHub origin whose owner is on the list, by any of git's usual URLs" {
-  n=0
-  for url in git@github.com:bravely/x.git https://github.com/bravely/x.git https://github.com/bravely/x \
-    https://github.com/bravely/x/ git@github.com:bravely/x/ \
-    https://user:ghp_token@github.com/bravely/x ssh://git@github.com:22/bravely/x.git git@github.com:Bravely/x.git; do
-    n=$((n + 1))
-    repo=$(checkout "dev/$n" "$url")
-    run gpt "$repo"
+@test "a repo that is not eligible exits 3 with the reason, and runs nothing" {
+  repo=$(checkout dev/x git@github.com:someone-else/x.git)
+  for model in gpt gemini; do
+    run "$model" "$repo"
+    failed_with 3
+    [[ $output == *"not eligible: someone-else is not on"* ]] || false
+  done
+  ran_nothing
+}
+
+@test "a public repo gets a seat, whoever owns it" {
+  stub gh route repo <<<'{"visibility": "public"}'
+  repo=$(checkout dev/x git@github.com:someone-else/x.git)
+  for model in gpt gemini; do
+    run "$model" "$repo"
     [ "$status" -eq 0 ]
   done
-}
-
-@test "eligible: a public GitHub repo, whoever owns it" {
-  stub gh route repo <<<'{"visibility": "public"}'
-  n=0
-  for url in git@github.com:someone-else/some.repo.git https://github.com/someone-else/some.repo; do
-    n=$((n + 1))
-    repo=$(checkout "dev/$n" "$url")
-    for model in gpt gemini; do
-      run "$model" "$repo"
-      [ "$status" -eq 0 ]
-    done
-  done
-  [ "$(stub gh calls | sort -u)" = 'api --hostname github.com repos/someone-else/some.repo --jq .visibility' ]
-}
-
-@test "eligible: a listed owner's repo, without asking GitHub" {
-  hide gh
-  run gpt "$(checkout dev/x git@github.com:bravely/x.git)"
-  [ "$status" -eq 0 ]
-}
-
-@test "not eligible: a repo GitHub does not call public" {
-  repo=$(checkout dev/x git@github.com:someone-else/x.git)
-  for visibility in private internal; do
-    stub gh route repo <<<"{\"visibility\": \"$visibility\"}"
-    run gpt "$repo"
-    failed_with 3
-  done
-  ran_nothing
-}
-
-@test "not eligible: a repo gh cannot look up, and gh's reason is shown" {
-  repo=$(checkout dev/x git@github.com:someone-else/x.git)
-  stub gh route-fails repo
-  run gpt "$repo"
-  failed_with 3
-  [[ $output == *"HTTP 404"*"not eligible"* ]] || false
-  hide gh
-  run gpt "$repo"
-  failed_with 3
-  [[ $output == *"not eligible"* ]] || false
-  ran_nothing
-}
-
-@test "not eligible: a public repo's name on a host that is not GitHub" {
-  stub gh route repo <<<'{"visibility": "public"}'
-  n=0
-  for url in '' git@gitlab.com:someone-else/x.git https://github.com.evil.test/someone-else/x.git; do
-    n=$((n + 1))
-    run gpt "$(checkout "dev/$n" "$url")"
-    failed_with 3
-  done
-  ran_nothing
-  [ -z "$(stub gh calls)" ]
-}
-
-@test "not eligible: any other origin exits 3 and runs nothing" {
-  n=0
-  for url in '' git@github.com:someone-else/x.git git@github.com:bravely-corp/x.git git@github.com:brave/x.git \
-    git@gitlab.com:bravely/x.git https://github.com.evil.test/bravely/x.git https://notgithub.com/bravely/x.git \
-    http://github.com/bravely/x.git file:///github.com/bravely/x.git evil.test:x@github.com:bravely/x.git \
-    'https://evil.test#@github.com/bravely/x.git' 'https://evil.test?@github.com/bravely/x.git'; do
-    n=$((n + 1))
-    repo=$(checkout "dev/$n" "$url")
-    for model in gpt gemini; do
-      run "$model" "$repo"
-      failed_with 3
-      [[ $output == *"not eligible"* ]] || false
-    done
-  done
-  ran_nothing
-}
-
-@test "not eligible: a token in the origin's URL is not printed" {
-  repo=$(checkout dev/x https://user:sekrit@gitlab.com/bravely/x.git)
-  run gpt "$repo"
-  failed_with 3
-  [[ $output != *sekrit* ]] || false
-}
-
-@test "not eligible: with no allowlist or an empty one, no owner is" {
-  repo=$(checkout dev/x git@github.com:bravely/x.git)
-  echo '# nobody' >"$HOME/.config/pstack-seat/eligible-owners"
-  run gpt "$repo"
-  failed_with 3
-  rm "$HOME/.config/pstack-seat/eligible-owners"
-  run gpt "$repo"
-  failed_with 3
-  ran_nothing
-}
-
-# macOS opens dev/a:b by the name DEV/a:b too.
-@test "not eligible: a folder inside an eligible checkout, whatever the path's case" {
-  repo=$(checkout dev/a:b git@github.com:bravely/x.git)
-  mkdir "$repo/sub"
-  for dir in "$repo/sub" "$HOME/DEV/a:b/sub"; do
-    run gpt "$dir"
-    failed_with 3
-  done
-  ran_nothing
-}
-
-@test "not eligible: a GIT_DIR in the environment does not lend its repo's origin" {
-  good=$(checkout dev/good git@github.com:bravely/good.git)
-  bad=$(checkout dev/bad git@github.com:someone-else/bad.git)
-  run in_sandbox GIT_DIR="$good/.git" "$SUITE_HOME/.local/bin/pstack-seat" \
-    gpt-6.2-sol "$bad" "$HOME/brief.md" "$HOME/report.md"
-  failed_with 3
-  ran_nothing
-}
-
-@test "not eligible: a worktree under /tmp or TMPDIR, however it is reached" {
-  mkdir -p "$SANDBOX/tmp/x" "$SANDBOX/tmp-sibling/x"
-  for dir in "$SANDBOX/tmp/x" "$SANDBOX/tmp-sibling/x"; do
-    in_sandbox git -C "$dir" init -q
-    in_sandbox git -C "$dir" remote add origin git@github.com:bravely/x.git
-  done
-  ln -s "$SANDBOX/tmp/x" "$HOME/link"
-  for dir in "$SANDBOX/tmp/x" "$SANDBOX/TMP/x" "$HOME/link" /tmp; do
-    run gpt "$dir"
-    failed_with 3
-    [[ $output == *"another seat could write"* ]] || false
-  done
-  ran_nothing
-  run gpt "$SANDBOX/tmp-sibling/x"
-  [ "$status" -eq 0 ]
 }
 
 @test "chezmoi deploys the allowlist where the script looks, and it passes a bravely repo" {
