@@ -101,8 +101,6 @@ brew "pipx"
 brew "pkgconf"
 # Fast, disk space efficient package manager
 brew "pnpm", link: false
-# Cross-platform library for audio I/O
-brew "portaudio"
 # Unix pager optimized for psql
 brew "pspg"
 # Show ps output as a tree
@@ -196,4 +194,3 @@ vscode "anthropic.claude-code"
 go "golang.org/x/tools/cmd/goimports"
 go "github.com/golangci/golangci-lint/cmd/golangci-lint"
 go "golang.org/x/tools/gopls"
-uv "voice-mode"
