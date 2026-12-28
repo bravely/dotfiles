@@ -9,10 +9,11 @@ its temp folders and the network is off, so a seat can run most of the repros th
 interrogate demands without a permission bypass. `pstack-seat` is the one command that starts a seat.
 
 Both CLIs are installed on every Mac, the Solace one included. `pstack-seat` decides per
-repo. It runs a seat only when the repo's `origin` owner on GitHub is on an allowlist, which
-starts as `bravely` alone. Any other repo gets an all-Claude panel, including a repo with
-no remote, because its code would otherwise reach OpenAI and Google under terms meant for
-my own work.
+repo, from its `origin` on GitHub. It runs a seat when the origin's owner is on an
+allowlist, which starts as `bravely` alone, or when GitHub says the repo is public. OpenAI
+and Google can already read a public repo. Any other repo gets an all-Claude panel, including
+a repo with no remote, because its code would otherwise reach them under terms meant for my
+own work. When `gh` can't tell whether a repo is public, the repo counts as private.
 
 ## Considered Options
 
@@ -24,10 +25,17 @@ my own work.
   `proceed-in-sandbox` lets the same seat run its commands inside Seatbelt.
 - **A denylist of employer orgs**: rejected. A new employer's org would be allowed until I
   remembered to add it.
+- **Requiring an open source license, not only a public repo**: rejected. GitHub reports no
+  license for some open source repos, pstack's own `cursor/plugins` among them, and the
+  license doesn't change who can already read the code.
 - **Installing the CLIs only on personal Macs**: rejected. The repo is what decides whether
   code may leave, not the machine, and one install everywhere is simpler to keep up.
 
 ## Consequences
+
+In a public repo that isn't mine, a seat also sees work that isn't public yet: unpushed
+commits, uncommitted changes, and whatever else the checkout's `.git` holds, such as a branch
+fetched from a private fork.
 
 A seat can run out of quota partway through a panel. `pstack-seat` reports it with its own
 exit code, and pstack drops that seat instead of falling back to per-token billing. Each

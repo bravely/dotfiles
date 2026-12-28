@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
 #
 # Tests for dot_local/bin/executable_pstack-seat, which runs one outside review seat (a
-# non-Claude model, through its vendor's own CLI) in a worktree, and only in a repo whose
-# origin owner is on the allowlist chezmoi renders into ~/.config/pstack-seat. The script
-# runs as chezmoi installs it, with the real git and stand-ins for the two CLIs, against
-# fixture repos in the sandbox (harness.bash).
+# non-Claude model, through its vendor's own CLI) in a worktree, and only in a repo that is
+# public on GitHub or whose origin owner is on the allowlist chezmoi renders into
+# ~/.config/pstack-seat. The script runs as chezmoi installs it, with the real git and
+# stand-ins for gh and the two CLIs, against fixture repos in the sandbox (harness.bash).
 
 bats_require_minimum_version 1.5.0
 load harness
@@ -102,6 +102,61 @@ ran_nothing() {
   done
 }
 
+@test "eligible: a public GitHub repo, whoever owns it" {
+  stub gh route repo <<<'{"visibility": "public"}'
+  n=0
+  for url in git@github.com:someone-else/some.repo.git https://github.com/someone-else/some.repo; do
+    n=$((n + 1))
+    repo=$(checkout "dev/$n" "$url")
+    for model in gpt gemini; do
+      run "$model" "$repo"
+      [ "$status" -eq 0 ]
+    done
+  done
+  [ "$(stub gh calls | sort -u)" = 'api --hostname github.com repos/someone-else/some.repo --jq .visibility' ]
+}
+
+@test "eligible: a listed owner's repo, without asking GitHub" {
+  hide gh
+  run gpt "$(checkout dev/x git@github.com:bravely/x.git)"
+  [ "$status" -eq 0 ]
+}
+
+@test "not eligible: a repo GitHub does not call public" {
+  repo=$(checkout dev/x git@github.com:someone-else/x.git)
+  for visibility in private internal; do
+    stub gh route repo <<<"{\"visibility\": \"$visibility\"}"
+    run gpt "$repo"
+    failed_with 3
+  done
+  ran_nothing
+}
+
+@test "not eligible: a repo gh cannot look up, and gh's reason is shown" {
+  repo=$(checkout dev/x git@github.com:someone-else/x.git)
+  stub gh route-fails repo
+  run gpt "$repo"
+  failed_with 3
+  [[ $output == *"HTTP 404"*"not eligible"* ]] || false
+  hide gh
+  run gpt "$repo"
+  failed_with 3
+  [[ $output == *"not eligible"* ]] || false
+  ran_nothing
+}
+
+@test "not eligible: a public repo's name on a host that is not GitHub" {
+  stub gh route repo <<<'{"visibility": "public"}'
+  n=0
+  for url in '' git@gitlab.com:someone-else/x.git https://github.com.evil.test/someone-else/x.git; do
+    n=$((n + 1))
+    run gpt "$(checkout "dev/$n" "$url")"
+    failed_with 3
+  done
+  ran_nothing
+  [ -z "$(stub gh calls)" ]
+}
+
 @test "not eligible: any other origin exits 3 and runs nothing" {
   n=0
   for url in '' git@github.com:someone-else/x.git git@github.com:bravely-corp/x.git git@github.com:brave/x.git \
@@ -126,7 +181,7 @@ ran_nothing() {
   [[ $output != *sekrit* ]] || false
 }
 
-@test "not eligible: with no allowlist or an empty one, nobody is" {
+@test "not eligible: with no allowlist or an empty one, no owner is" {
   repo=$(checkout dev/x git@github.com:bravely/x.git)
   echo '# nobody' >"$HOME/.config/pstack-seat/eligible-owners"
   run gpt "$repo"
