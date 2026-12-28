@@ -13,18 +13,22 @@
 #   denied      stdin names an action agy could not ask permission for, which ends the call
 #               as a success with an empty response
 #   error       stdin is the error text the next calls fail with
+#   runs        stdin is a shell command that the next calls run, as the model might
 #   noisy       a line that is not JSON comes first on stdout
 #   args        the arguments of the last call, one per line
 #   prompt      the value of -p in the last call, exactly
 #   settings    the value of --settings in the last call
-#   hang        the next calls start a command and wait on it. The command has a process
-#               group of its own, as the real CLI gives one, and outlives its parent.
-#               `pids` is then the stub's process and the command's, one per line
+#   hang        the next calls print nothing and wait. `running` then waits for one to
+#               start and prints its process id
 #   env         the environment of the last call
 #   cwd         the directory the last call ran in
 
+# The CLI gets only the environment a seat needs, so the stub finds its own state from HOME.
+stub_file=$0
+while [ -L "$stub_file" ]; do stub_file=$(/usr/bin/readlink "$stub_file"); done
+export STUB_STATE=${STUB_STATE:-${HOME%/*}/stub-state} STUB_HOME=${STUB_HOME:-${stub_file%/*}}
 # shellcheck source=stub.sh
-. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+. "$STUB_HOME/stub.sh"
 
 behave() {
   local all=("$@") model='' prompt='' sandbox=0 settings='' format=''
@@ -48,16 +52,16 @@ behave() {
   printf '%s' "$settings" >"$STUB_DIR/settings"
   pwd -P >"$STUB_DIR/cwd"
   env >"$STUB_DIR/env"
-  if [ -e "$STUB_DIR/hang" ]; then
-    set -m
-    /bin/sleep 20 &
-    printf '%s\n' "$$" "$!" >"$STUB_DIR/pids"
-    wait
+  if [ -p "$STUB_DIR/running" ]; then
+    # Says it is running, then blocks for good on a pipe nobody writes to.
+    echo "$$" >"$STUB_DIR/running"
+    read -r _ <"$STUB_DIR/never"
   fi
 
   [ ! -e "$STUB_DIR/noisy" ] || echo 'agy: warming up'
   jq -cn --arg model "$model" --arg cwd "$PWD" \
     '{event: "init", conversation_id: "c1", init: {model: $model, cwd: $cwd}}'
+  [ ! -f "$STUB_DIR/runs" ] || bash "$STUB_DIR/runs"
   if [ -f "$STUB_DIR/error" ]; then
     local error
     error=$(cat "$STUB_DIR/error")
@@ -85,10 +89,10 @@ ctl() {
     answer) cat >"$STUB_DIR/answer" ;;
     empty) : >"$STUB_DIR/empty" ;;
     denied) cat >"$STUB_DIR/denied" ;;
-    error) cat >"$STUB_DIR/error" ;;
+    error | runs) cat >"$STUB_DIR/$1" ;;
     noisy) : >"$STUB_DIR/noisy" ;;
-    hang) : >"$STUB_DIR/hang" ;;
-    args | prompt | settings | cwd | env | pids) cat "$STUB_DIR/$1" ;;
+    hang) /usr/bin/mkfifo "$STUB_DIR/running" "$STUB_DIR/never" ;;
+    args | prompt | settings | cwd | env | running) cat "$STUB_DIR/$1" ;;
     *) echo "stub agy: unknown verb: $1" >&2; return 2 ;;
   esac
 }
