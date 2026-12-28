@@ -143,6 +143,12 @@ In order. Each step depends on the ones before it.
     CLI after an upgrade (`run_after_playwright-cli-skill.sh`). jake-mode's
     `browser-automation` rule says when a session uses it.
 
+    `~/.claude/mods/` holds my own mods, which are plugins that change how Claude Code
+    looks or behaves. `cozy-cabin` is a theme for the desktop app's Code tab, with cool
+    blue colors and a snowy cabin behind the chat. `CLAUDE_CODE_PLUGIN_DIRS` in
+    `settings.json` names the folder, so every session loads each mod in it. After editing
+    one, apply, then run `claude plugin test ~/.claude/mods/cozy-cabin`, which CI can't do.
+
     Claude sessions in this repo also get `~/dev/jake-mode` as an additional working
     directory, from `.claude/settings.json`, so a change that spans both repos needs
     no `/add-dir`. The path is written from `~` rather than as `../jake-mode` because
