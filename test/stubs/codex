@@ -1,71 +1,72 @@
 #!/bin/bash
 # Stand-in for the Codex CLI, for pstack-seat. The one call modelled is the seat's own:
-#   codex exec -C DIR -m MODEL [-c KEY=VALUE] [--skip-git-repo-check] -o FILE -
-# which, as the real codex does, reads the brief from stdin (the `-` prompt), prints
-# the seat's final message on stdout, and writes it to FILE. The calls, and the
-# directory the stub ran in, are what a test reads back (`calls`, `sent`, `cwd`).
+#   codex exec --json -C DIR -m MODEL [-c KEY=VALUE]... --skip-git-repo-check -
+# which reads the brief from stdin (the `-` prompt) and prints the run as JSON events. The
+# events are the shape codex 0.174.0 prints.
 #
 # Verbs for tests:
-#   answer         stdin becomes the final message (default: "Codex found nothing.")
-#   writes-nothing the seat exits 0 but writes no FILE
-#   error [STATUS] the call prints stdin on stderr and exits STATUS (default 1), as codex
-#                  does when the model turn fails, and leaves FILE empty, as codex does
-#   temp           the last call's TMPDIR and TMPPREFIX, one per line, then "writable" when
-#                  TMPDIR was a folder it could write to
-#   hang        the next calls start a command and wait on it. The command has a process
-#               group of its own, as the real CLI gives one, and outlives its parent.
-#               `pids` is then the stub's process and the command's, one per line
-#   env         the environment of the last call
-#   args        the last call's arguments, one per line
-#   cwd            the directory the last call ran in
+#   answer      stdin becomes the final message (default: "Codex found nothing.")
+#   error       the turn fails with stdin as its message, as when a limit is hit
+#   printed     stdin is the output of a command the next calls run
+#   dies STATUS codex ends with STATUS partway, after a first message and with no error
+#   hang        the next calls print nothing and wait. `running` then waits for one to
+#               start and prints its process id
+#   args, env, cwd, temp  the last call's arguments, environment, folder, and what was in
+#               its TMPDIR's place: the path, then "writable" when it could write there
 
+# The CLI gets only the environment a seat needs, so the stub finds its own state from HOME.
+stub_file=$0
+while [ -L "$stub_file" ]; do stub_file=$(/usr/bin/readlink "$stub_file"); done
+export STUB_STATE=${STUB_STATE:-${HOME%/*}/stub-state} STUB_HOME=${STUB_HOME:-${stub_file%/*}}
 # shellcheck source=stub.sh
-. "${STUB_HOME:?stub run outside a test sandbox}/stub.sh"
+. "$STUB_HOME/stub.sh"
 
 behave() {
-  [ "${1-}" = exec ] || stub_unexpected "$@"
-  local all=("$@") out='' stdin=0
+  [ "${1-} ${2-}" = 'exec --json' ] || stub_unexpected "$@"
+  local all=("$@") stdin=0
   printf '%s\n' "$@" >"$STUB_DIR/args"
-  shift
+  shift 2
   while [ $# -gt 0 ]; do
     case $1 in
       -C | -m | -c) shift 2 ;;
-      -o) out=$2; shift 2 ;;
       --skip-git-repo-check) shift ;;
       -) stdin=1; shift ;;
       *) stub_unexpected "${all[@]}" ;;
     esac
   done
-  { [ -n "$out" ] && [ "$stdin" -eq 1 ]; } || stub_unexpected "${all[@]}"
+  [ "$stdin" -eq 1 ] || stub_unexpected "${all[@]}"
   stub_capture_stdin
   pwd -P >"$STUB_DIR/cwd"
   env >"$STUB_DIR/env"
-  if [ -e "$STUB_DIR/hang" ]; then
-    set -m
-    /bin/sleep 20 &
-    printf '%s\n' "$$" "$!" >"$STUB_DIR/pids"
-    wait
-  fi
-  printf '%s\n' "$TMPDIR" "$TMPPREFIX" >"$STUB_DIR/temp"
+  echo "$TMPDIR" >"$STUB_DIR/temp"
   [ ! -w "$TMPDIR" ] || echo writable >>"$STUB_DIR/temp"
-  if [ -f "$STUB_DIR/error" ]; then
-    : >"$out"
-    cat "$STUB_DIR/error" >&2
-    return "$(cat "$STUB_DIR/error-status")"
+  if [ -p "$STUB_DIR/running" ]; then
+    # Says it is running, then blocks for good on a pipe nobody writes to.
+    echo "$$" >"$STUB_DIR/running"
+    read -r _ <"$STUB_DIR/never"
   fi
-  local message='Codex found nothing.'
-  [ ! -f "$STUB_DIR/answer" ] || message=$(cat "$STUB_DIR/answer")
-  echo "$message"
-  [ -e "$STUB_DIR/writes-nothing" ] || echo "$message" >"$out"
+  echo '{"type":"turn.started"}'
+  [ ! -f "$STUB_DIR/printed" ] || jq -cRs '{type: "item.completed",
+    item: {type: "command_execution", aggregated_output: ., exit_code: 1}}' "$STUB_DIR/printed"
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"I will look."}}'
+  [ ! -f "$STUB_DIR/dies" ] || return "$(cat "$STUB_DIR/dies")"
+  if [ -f "$STUB_DIR/error" ]; then
+    jq -cRs 'rtrimstr("\n") | {type: "error", message: .},
+      {type: "turn.failed", error: {message: .}}' "$STUB_DIR/error"
+    return 1
+  fi
+  [ -f "$STUB_DIR/answer" ] || echo 'Codex found nothing.' >"$STUB_DIR/answer"
+  jq -cRs '{type: "item.completed", item: {type: "agent_message", text: rtrimstr("\n")}}' \
+    "$STUB_DIR/answer"
+  echo '{"type":"turn.completed"}'
 }
 
 ctl() {
   case $1 in
-    answer) cat >"$STUB_DIR/answer" ;;
-    writes-nothing) : >"$STUB_DIR/writes-nothing" ;;
-    error) echo "${2:-1}" >"$STUB_DIR/error-status"; cat >"$STUB_DIR/error" ;;
-    hang) : >"$STUB_DIR/hang" ;;
-    args | cwd | env | temp | pids) cat "$STUB_DIR/$1" ;;
+    answer | error | printed) cat >"$STUB_DIR/$1" ;;
+    dies) echo "$2" >"$STUB_DIR/dies" ;;
+    hang) /usr/bin/mkfifo "$STUB_DIR/running" "$STUB_DIR/never" ;;
+    args | cwd | env | temp | running) cat "$STUB_DIR/$1" ;;
     *) echo "stub codex: unknown verb: $1" >&2; return 2 ;;
   esac
 }

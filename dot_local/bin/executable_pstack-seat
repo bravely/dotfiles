@@ -1,356 +1,305 @@
-#!/bin/bash
-#
-# pstack-seat -- run one outside review seat for a pstack panel: a non-Claude model,
-# through its vendor's own CLI on my subscription, working in a worktree.
-#
-# An outside seat runs only where I have said it may. The worktree's origin must be a
-# GitHub repo whose owner is listed in ~/.config/pstack-seat/eligible-owners, which
-# chezmoi renders from .chezmoidata/outside-seats.toml. Anywhere else the script exits 3
-# before it starts anything, and the caller falls back to a Claude seat.
+#!/usr/bin/env -S deno run --quiet --no-config --no-prompt --allow-env=HOME,PATH,USER,LOGNAME,SHELL,LANG,TMPDIR --allow-read --allow-write --allow-run=git,codex,agy
+//
+// pstack-seat: run one outside review seat for a pstack panel, a GPT or Gemini model through
+// its vendor's own CLI on my subscription, working in a worktree. It checks that the repo may
+// be sent to another vendor, runs the CLI in its sandbox, and writes the answer to a file.
+// docs/adr/0004-outside-seats-run-through-vendor-clis.md has the reasons.
 
-set -euo pipefail
+import { join } from "node:path"
 
-PROGRAM=pstack-seat
-# PSTACK_SEAT_OWNERS_FILE moves the allowlist, for the tests and for a trial run that
-# should not touch the real one.
-OWNERS_FILE=${PSTACK_SEAT_OWNERS_FILE:-$HOME/.config/pstack-seat/eligible-owners}
+const usage = `Usage: pstack-seat MODEL WORKTREE BRIEF-FILE REPORT-FILE [--read-only]
 
-# Inside a git hook, GIT_DIR and its kin name the hook's repo. The seat's repo is the
-# worktree's own, for the gate and for the git commands the seat runs.
-# shellcheck disable=SC2046 # one name per word
-unset $(git rev-parse --local-env-vars)
-# Codex bills an API key when it finds one and has no login, and a seat runs only on my
-# subscription. BASH_ENV names a file of Claude Code's that a seat's sandbox can't read.
-unset OPENAI_API_KEY CODEX_API_KEY BASH_ENV
-
-usage() {
-  cat <<'EOF'
-Usage: pstack-seat MODEL WORKTREE BRIEF-FILE REPORT-FILE [--read-only]
-
-Runs one outside review seat in WORKTREE: MODEL is given the text of BRIEF-FILE, works
-non-interactively, and its final answer is written to REPORT-FILE. --read-only is for
-a seat that only reads and judges.
+Gives MODEL, a gpt-* or gemini-* model, the text of BRIEF-FILE to work on in WORKTREE, and
+writes its final answer to REPORT-FILE. With --read-only it can't change the worktree.
 
 It runs only where the worktree's origin is a GitHub repo whose owner is listed in
-~/.config/pstack-seat/eligible-owners (one owner per line). A worktree under /tmp or
-TMPDIR is refused, because a seat's sandbox can write there and seats could touch each
-other.
+~/.config/pstack-seat/eligible-owners, and not under /tmp or TMPDIR, where another seat
+could write.
 
 Exit status:
-  0  the seat ran and wrote REPORT-FILE
+  0  REPORT-FILE has the seat's answer; after any other status it is empty or untouched
   2  bad arguments
   3  not eligible: nothing was run
-  4  the model's usage limit is hit
-  5  the model's CLI is not signed in; the message names the command that signs it in
-  1  (or anything else) the seat failed
-EOF
+  4  the subscription's usage limit is hit
+  5  the CLI is not signed in; the message names the command that signs it in
+  1  the seat failed some other way`
+
+/** Ends the script with `status`, one of those in the usage text. */
+class Exit extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
 }
 
-# die STATUS MESSAGE...
-die() {
-  local status=$1; shift
-  echo "$PROGRAM: $*" >&2
-  exit "$status"
+const badArguments = (message: string) => new Exit(2, `${message}\n\n${usage}`)
+const notEligible = (message: string) => new Exit(3, `not eligible: ${message}`)
+
+/** The environment of every command run here. Only what they need, so no API key is billed. */
+const environment = Object.fromEntries(
+  ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"]
+    .map((name) => [name, Deno.env.get(name)])
+    .filter(([, value]) => value !== undefined),
+)
+
+const home = Deno.env.get("HOME") ?? ""
+
+/** What git prints for a command run in `folder`, or undefined when it fails. */
+async function git(folder: string, ...args: string[]): Promise<string | undefined> {
+  const { success, stdout } = await new Deno.Command("git", {
+    args: ["-C", folder, ...args],
+    clearEnv: true,
+    env: environment,
+    stderr: "null",
+  }).output()
+  return success ? new TextDecoder().decode(stdout).trim() : undefined
 }
 
-# die for a seat that has started: it leaves no report, however much of one its CLI wrote
-# first (codex creates an empty file before it knows the turn will fail).
-seat_failed() {
-  rm -f "$report"
-  die "$@"
+/** The owner in a GitHub ssh or https URL, or undefined for any other URL. */
+function githubOwner(url: string): string | undefined {
+  const [, owner] = url.match(/^[\w.-]+@github\.com:([\w-]+)\/[^/]+\/?$/) ??
+    url.match(/^(?:https|ssh):\/\/(?:[\w.~%:-]+@)?github\.com(?::\d+)?\/([\w-]+)\/[^/]+\/?$/) ?? []
+  return owner?.toLowerCase()
 }
 
-# The directory's real path, links resolved.
-real_dir() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
-
-# Refuses a worktree at or under a shared temp folder. agy's sandbox lets a seat write to
-# /tmp and to TMPDIR, so a worktree there could be changed by another seat.
-refuse_shared_tmp() {
-  local base real
-  for base in /tmp /private/tmp "${TMPDIR:-}"; do
-    [ -n "$base" ] || continue
-    real=$(real_dir "$base") || continue
-    case $1 in
-      "$real" | "$real"/*)
-        die 3 "not eligible: refusing a worktree under $real, which a seat's sandbox can write to, so seats could touch each other" ;;
-    esac
-  done
+/** Throws unless the repo at `worktree`, a real path, may be sent to another vendor. */
+async function requireEligible(worktree: string): Promise<void> {
+  // agy's sandbox can write to both, so a seat could change another seat's worktree there.
+  for (const shared of ["/tmp", Deno.env.get("TMPDIR") || "/tmp"]) {
+    if (`${worktree}/`.startsWith(`${await Deno.realPath(shared)}/`)) {
+      throw notEligible(`another seat could write to a worktree in ${shared}`)
+    }
+  }
+  // git also answers for a folder inside a checkout, which may hold someone else's code.
+  if (await git(worktree, "rev-parse", "--show-toplevel") !== worktree) {
+    throw notEligible(`${worktree} is not the top of a git checkout`)
+  }
+  const owner = githubOwner(await git(worktree, "remote", "get-url", "origin") ?? "")
+  if (!owner) throw notEligible("the worktree has no origin on GitHub")
+  const list = join(home, ".config/pstack-seat/eligible-owners")
+  const owners = await Deno.readTextFile(list).catch(() => "")
+  if (!owners.toLowerCase().split("\n").includes(owner)) throw notEligible(`${owner} is not on ${list}`)
 }
 
-# Exits 4 when the text a CLI printed as it failed says its usage limit is hit, and 5 when
-# it says the CLI is not signed in. Anything else returns, and the caller fails the seat
-# with 1. The strings are the CLIs' own:
-#   codex  openai/codex codex-rs/protocol/src/error.rs (usage limits), codex-rs/exec/
-#          src/lib.rs ("Not logged in. Run `codex login`..."), codex-rs/login/src/auth/
-#          manager.rs (refresh tokens), and codex 0.174.0 with no login, which prints
-#          "unexpected status 401 Unauthorized" instead.
-#   agy    1.5.25's changelog and binary (usage limits, "authentication expired; please
-#          sign in again", "Please sign in..."), and a run with no login, which ends in
-#          "authentication failed or timed out" after agy waits a minute for a sign-in.
-exit_for_known_failure() {
-  local cli=$1 text=$2 quota signin line
-  case $cli in
-    codex)
-      quota='(hit your usage limit|Quota exceeded|out of credits|hit your spend cap|reached its spend limit|To use Codex with your ChatGPT plan)'
-      signin='(Not logged in|401 Unauthorized|sign in again)'
-      ;;
-    agy)
-      quota='usage limit|exhausted your (quota|capacity)|prepaid balance|RESOURCE_EXHAUSTED'
-      signin='authentication (failed or timed out|required|expired)|Please sign in|not signed in'
-      ;;
-  esac
-  if line=$(grep -m 1 -iE "$quota" <<<"$text"); then
-    seat_failed 4 "$cli usage limit hit: ${line:0:300}"
-  fi
-  if grep -qiE "$signin" <<<"$text"; then
-    case $cli in
-      codex) seat_failed 5 "codex is not signed in; run: codex login" ;;
-      agy) seat_failed 5 "agy is not signed in; run: agy" ;;
-    esac
-  fi
+/** What a CLI's events say: the model's last answer, or why it has none. */
+interface Outcome {
+  answer?: string
+  error?: string
 }
 
-# The URL of the worktree's origin remote, or nothing. git answers for a checkout; a jj
-# workspace with no .git of its own is asked through jj, without snapshotting its
-# working copy. git is kept from looking in the folders above the worktree, so a plain
-# folder inside some other checkout does not borrow that checkout's origin.
-origin_url() {
-  local dir=$1 url=
-  url=$(GIT_CEILING_DIRECTORIES=${dir%/*} git -C "$dir" remote get-url origin 2>/dev/null) || url=
-  if [ -z "$url" ]; then
-    url=$(jj --ignore-working-copy -R "$dir" git remote list 2>/dev/null |
-      awk '$1 == "origin" { print $2; exit }') || url=
-  fi
-  printf '%s\n' "$url"
+/** One vendor's CLI: how to start a seat with it, and how to read what it prints. */
+interface Cli {
+  command: string
+  args: string[]
+  env?: Record<string, string>
+  stdin?: string
+  // deno-lint-ignore no-explicit-any
+  outcome: (events: any[]) => Outcome
+  usageLimit: RegExp
+  signedOut: RegExp
+  signIn: string
 }
 
-# The owner in a GitHub ssh or https remote URL, or failure for any other URL.
-github_owner() {
-  local scp='^[^/@:]+@github\.com:([A-Za-z0-9][A-Za-z0-9-]*)/[^/]+/?$'
-  local url='^(ssh|https)://([^/@]+@)?github\.com(:[0-9]+)?/([A-Za-z0-9][A-Za-z0-9-]*)/[^/]+/?$'
-  if [[ $1 =~ $scp ]]; then
-    printf '%s\n' "${BASH_REMATCH[1]}"
-  elif [[ $1 =~ $url ]]; then
-    printf '%s\n' "${BASH_REMATCH[4]}"
-  else
-    return 1
-  fi
+interface Seat {
+  model: string
+  worktree: string
+  brief: string
+  readOnly: boolean
+  /** The main checkout's .git, which holds a linked worktree's history. */
+  gitStore: string
+  /** A folder of the seat's own, removed when it ends. */
+  temp: string
 }
 
-lowercase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-
-# Succeeds when the owner is a line of the allowlist, in any case. A # starts a comment.
-owner_listed() {
-  local owner line
-  owner=$(lowercase "$1")
-  while IFS= read -r line || [ -n "$line" ]; do
-    line=${line%%#*}
-    line=${line#"${line%%[![:space:]]*}"}
-    line=${line%"${line##*[![:space:]]}"}
-    [ -n "$line" ] || continue
-    [ "$(lowercase "$line")" = "$owner" ] && return 0
-  done <"$OWNERS_FILE"
-  return 1
+/**
+ * Codex's usual sandbox modes let a command read every file I can, SSH keys included, and what
+ * a command prints goes to OpenAI. So a seat gets a permission profile that opens only these.
+ * --sandbox is never passed, because Codex would use that and ignore the profile.
+ */
+function codex({ model, worktree, brief, readOnly, gitStore, temp }: Seat): Cli {
+  const readable = [
+    "/System",
+    "/Library/Developer",
+    "/opt/homebrew",
+    "/usr/local",
+    "~/.local/bin",
+    "~/.local/share/mise",
+    "~/.config/mise",
+    "~/.config/git",
+    "~/.gitconfig",
+    "~/.gitignore",
+    ...(gitStore.startsWith(`${worktree}/`) ? [] : [gitStore]),
+  ]
+  const paths = [
+    `":minimal"="read"`,
+    `":slash_tmp"="deny"`,
+    `":tmpdir"="write"`,
+    `":workspace_roots"={"."="${readOnly ? "read" : "write"}",".git"="read"}`,
+    // A JSON string is a TOML one too.
+    ...readable.map((path) => `${JSON.stringify(path)}="read"`),
+  ]
+  return {
+    command: "codex",
+    // deno-fmt-ignore
+    args: [
+      "exec", "--json", "-C", worktree, "-m", model,
+      "-c", `default_permissions="pstack-seat"`,
+      "-c", `permissions.pstack-seat.filesystem={${paths.join(",")}}`,
+      "-c", "permissions.pstack-seat.network.enabled=false",
+      "--skip-git-repo-check", "-",
+    ],
+    // TMPPREFIX is where zsh, Codex's shell, puts a here document. Its default is in /tmp.
+    env: { TMPDIR: temp, TMPPREFIX: join(temp, "zsh") },
+    stdin: brief,
+    outcome: (events) => ({
+      answer: events.findLast(({ item }) => item?.type === "agent_message")?.item.text,
+      error: events.findLast(({ type }) => type === "turn.failed")?.error?.message,
+    }),
+    // The strings are from codex-rs/protocol/src/error.rs and codex-rs/login/src/auth/manager.rs,
+    // and the 401 is what 0.174.0 reports with no login.
+    usageLimit: /usage limit|quota exceeded|out of credits|spend (cap|limit)|to use codex with your chatgpt plan/i,
+    signedOut: /401 unauthorized|sign in again/i,
+    signIn: "codex login",
+  }
 }
 
-# Exits 3 unless an outside seat may run in the worktree at $1, a real path.
-require_eligible() {
-  local wt=$1 url owner
-  refuse_shared_tmp "$wt"
-  url=$(origin_url "$wt")
-  [ -n "$url" ] || die 3 "not eligible: no origin remote in $worktree"
-  owner=$(github_owner "$url") ||
-    die 3 "not eligible: origin is not a GitHub remote: $(printf '%s' "$url" | sed 's|//[^/@]*@|//|')"
-  [ -f "$OWNERS_FILE" ] || die 3 "not eligible: no allowlist at $OWNERS_FILE"
-  owner_listed "$owner" || die 3 "not eligible: owner $owner is not on $OWNERS_FILE"
-}
-
-# The main checkout's .git, when the worktree is a linked one. Nothing for a plain checkout,
-# whose .git is its own, or for a jj workspace with no .git.
-outside_git_store() {
-  local store
-  store=$(GIT_CEILING_DIRECTORIES=${wt%/*} git -C "$wt" rev-parse --path-format=absolute \
-    --git-common-dir 2>/dev/null) || return 0
-  case $store in "$wt"/*) ;; *) printf '%s\n' "$store" ;; esac
-}
-
-# Runs a vendor's CLI from the worktree and returns its status. It runs in the background,
-# because bash holds a signal back until a foreground command ends.
-run_cli() {
-  (cd "$wt" && exec "$@") <&0 &
-  cli_pid=$!
-  wait "$cli_pid"
-}
-
-# Every process started by the one at $1, and by those, one per line.
-descendants() {
-  local pid
-  for pid in $(pgrep -P "$1"); do
-    echo "$pid"
-    descendants "$pid"
-  done
-}
-
-# Ends a seat the caller has given up on: without this the CLI runs on, spending the
-# subscription, and can still write the report. The commands the model started are found
-# one by one, because both CLIs give each its own process group and leave it running.
-stop_seat() {
-  trap '' HUP INT TERM
-  if [ -n "$cli_pid" ]; then
-    # shellcheck disable=SC2046 # one process per word
-    kill -TERM "$cli_pid" $(descendants "$cli_pid") 2>/dev/null || true
-    wait "$cli_pid" 2>/dev/null || true
-  fi
-  seat_failed "$1" "stopped"
-}
-
-# Runs the seat through Codex, signed in to my ChatGPT subscription. The brief goes in on
-# stdin, which `-` asks for, so nothing waits on a prompt, and Codex writes its final
-# message to the report. What Codex prints is kept in a log, to look for a usage limit or
-# a missing login in, and passed on to stderr when it is done. A jj workspace has no .git,
-# which Codex refuses to work in unless it is told to, and the gate has already vouched
-# for this folder.
-#
-# Its commands run under a permission profile of the seat's own, because Codex's sandbox
-# modes let a command read every file I can, SSH keys included, and what a command prints
-# goes to OpenAI. The profile has no network, and opens these and nothing else:
-#   write  the worktree, or only read with --read-only, and the seat's own TMPDIR
-#   read   the worktree's .git and the one behind it, the system, developer tools, and
-#          git's settings
-# It closes /tmp, which every seat shares. TMPPREFIX is where zsh, Codex's shell, puts a
-# here document; its default is /tmp. --sandbox is never passed: Codex would use that mode
-# and ignore the profile.
-run_codex() {
-  local access=write rc=0 log git_store paths
-  [ "$read_only" -eq 0 ] || access="read"
-  command -v codex >/dev/null || die 1 "codex is not installed"
-  command -v jq >/dev/null || die 1 "jq is not installed"
-  paths='":minimal"="read",":slash_tmp"="deny",":tmpdir"="write"'
-  paths+=',":workspace_roots"={"."="'$access'",".git"="read"}'
-  paths+=',"/System"="read","/Library/Developer"="read","/opt/homebrew"="read","/usr/local"="read"'
-  paths+=',"~/.local/bin"="read","~/.local/share/mise"="read","~/.config/mise"="read"'
-  paths+=',"~/.config/git"="read","~/.gitconfig"="read","~/.gitignore"="read"'
-  git_store=$(outside_git_store)
-  # A JSON string is a TOML one too.
-  [ -z "$git_store" ] || paths+=,$(jq -n --arg path "$git_store" '$path')'="read"'
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/pstack-seat.XXXXXX")
-  log=$scratch/log
-  mkdir "$scratch/tmp"
-  TMPDIR=$scratch/tmp TMPPREFIX=$scratch/tmp/zsh run_cli codex exec -C "$wt" -m "$model" \
-    -c 'default_permissions="pstack-seat"' \
-    -c "permissions.pstack-seat.filesystem={$paths}" \
-    -c permissions.pstack-seat.network.enabled=false \
-    --skip-git-repo-check -o "$report" - \
-    <"$brief" >"$log" 2>&1 || rc=$?
-  cat "$log" >&2
-  if [ "$rc" -ne 0 ] || [ ! -s "$report" ]; then
-    # The log is a transcript that quotes whatever the seat was shown, errors included.
-    # Codex's own reason for failing is the last line that starts as its errors do.
-    exit_for_known_failure codex "$(awk '/^(ERROR|Error): / { last = $0 } END { print last }' "$log")"
-  fi
-  [ "$rc" -eq 0 ] || seat_failed 1 "codex exec failed (exit $rc)"
-  [ -s "$report" ] || seat_failed 1 "codex exec wrote no report to $report"
-}
-
-# Runs the seat through Antigravity's agy, signed in to my Google AI Pro subscription,
-# from the worktree. --sandbox with proceed-in-sandbox lets the model run commands inside
-# agy's terminal sandbox (no network, writes only to the worktree and temp folders) and
-# leaves anything outside it to agy's own permission prompt, which print mode refuses.
-# --dangerously-skip-permissions is never passed. agy has no output-file flag, so the
-# stream-json events are read for the last `result` event, whose `response` is the answer.
-#
-# The model can still ask for one command to run outside the sandbox (BypassSandbox), and
-# agy approves the ones it thinks safe, curl included, without a prompt. No setting turns
-# that off. A hook in ~/.gemini/config/hooks.json refuses it whenever PSTACK_SEAT is set.
-#
-# agy asks before it reads a .git, even the worktree's own, and print mode ends the whole
-# run on a question it cannot ask. So read_file is allowed on the worktree.
-# In a linked worktree, git reads the main checkout's .git, which agy's terminal sandbox
-# hides until it is allowed too. The rule opens it for reading only.
-#
-# --read-only denies write_file on the worktree's real path. agy's permission rules also
-# mount a denied path read-only inside the terminal sandbox, so the model can neither
-# edit the worktree with its tools nor write to it from a command; both were tried.
-# `--mode plan` is not used: it makes the model write a plan and ask for approval.
-run_agy() {
-  local prompt settings git_store rc=0 result status error response denied
-  command -v agy >/dev/null || die 1 "agy is not installed"
-  command -v jq >/dev/null || die 1 "jq is not installed"
-  jq -e 'has("pstack-seat-stays-sandboxed")' "$HOME/.gemini/config/hooks.json" >/dev/null 2>&1 ||
-    die 1 "agy has no hook to keep a seat in its sandbox; run: chezmoi apply"
-  git_store=$(outside_git_store)
-  settings=$(jq -cn --arg wt "$wt" --arg git_store "$git_store" --argjson read_only "$read_only" '{
+/**
+ * agy runs commands in its own sandbox, with no network and no writes outside the worktree and
+ * temp folders. It ends the whole run when it has to ask a question, and reading a .git is one,
+ * so that is allowed up front.
+ */
+function agy({ model, worktree, brief, readOnly, gitStore }: Seat): Cli {
+  const settings = {
     enableTerminalSandbox: true,
     toolPermission: "proceed-in-sandbox",
-    permissions: ({allow: [$wt, $git_store | select(. != "") | "read_file(\(.))"]}
-      + if $read_only == 1 then {deny: ["write_file(\($wt))"]} else {} end)
-  }')
-  prompt=$(cat "$brief")
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/pstack-seat.XXXXXX")
-  PSTACK_SEAT=1 run_cli agy -p "$prompt" --model "$model" --sandbox --settings "$settings" \
-    --output-format stream-json </dev/null >"$scratch/events" || rc=$?
-  result=$(jq -cRs \
-    'split("\n") | map(fromjson? | select(type == "object" and .event == "result")) | last // empty' \
-    "$scratch/events")
-  status=$(jq -r '.result.status // empty' <<<"$result")
-  error=$(jq -r '.result.error // empty' <<<"$result")
-  if [ "$rc" -ne 0 ] || { [ -n "$status" ] && [ "$status" != SUCCESS ]; }; then
-    exit_for_known_failure agy "$error"
-    seat_failed 1 "agy failed (exit $rc)${error:+: ${error%%$'\n'*}}"
-  fi
-  response=$(jq -r '.result.response // empty' <<<"$result")
-  if [ -z "$response" ]; then
-    denied=$(jq -r '[.result.denied_actions[]?.action] | unique | join(", ")' <<<"$result")
-    seat_failed 1 "${denied:+agy stopped at an action it may not take: }${denied:-agy sent no response}"
-  fi
-  printf '%s\n' "$response" >"$report"
+    permissions: {
+      allow: [worktree, ...(gitStore.startsWith(`${worktree}/`) ? [] : [gitStore])].map((path) => `read_file(${path})`),
+      deny: readOnly ? [`write_file(${worktree})`] : [],
+    },
+  }
+  return {
+    command: "agy",
+    // deno-fmt-ignore
+    args: [
+      "-p", brief, "--model", model, "--sandbox",
+      "--settings", JSON.stringify(settings), "--output-format", "stream-json",
+    ],
+    env: { PSTACK_SEAT: "1" }, // for the hook that requireSandboxHook looks for
+    outcome: (events) => {
+      const result = events.findLast(({ event }) => event === "result")?.result
+      const denied = result?.denied_actions?.[0]?.action
+      return { answer: result?.response, error: result?.error || (denied && `agy may not do this: ${denied}`) }
+    },
+    // The strings are from 1.5.25's changelog and binary, and a run with no login.
+    usageLimit: /usage limit|exhausted your (quota|capacity)|prepaid balance|resource_exhausted/i,
+    signedOut: /authentication (failed or timed out|required|expired)|please sign in|not signed in/i,
+    signIn: "agy",
+  }
 }
 
-# The seat's temp folder and the record of what its CLI printed, removed on the way out.
-scratch=
-trap '[ -z "$scratch" ] || rm -rf "$scratch"' EXIT
-cli_pid=
-trap 'stop_seat 129' HUP
-trap 'stop_seat 130' INT
-trap 'stop_seat 143' TERM
+/** agy's model can ask to leave the sandbox, and only this hook refuses. Throws when it's missing or off. */
+async function requireSandboxHook(): Promise<void> {
+  const hooks = await Deno.readTextFile(join(home, ".gemini/config/hooks.json")).then(JSON.parse).catch(() => ({}))
+  const hook = hooks["pstack-seat-stays-sandboxed"]
+  if (!hook?.PreToolUse?.length || hook.enabled === false) {
+    throw new Exit(1, "agy has no hook to keep a seat in its sandbox; run: chezmoi apply")
+  }
+}
 
-model= worktree= brief= report= read_only=0 count=0
-for arg in "$@"; do
-  case $arg in
-    -h | --help) usage; exit 0 ;;
-    --read-only) read_only=1 ;;
-    -*) die 2 "unknown option: $arg" ;;
-    *)
-      count=$((count + 1))
-      case $count in
-        1) model=$arg ;;
-        2) worktree=$arg ;;
-        3) brief=$arg ;;
-        4) report=$arg ;;
-        *) usage >&2; exit 2 ;;
-      esac ;;
-  esac
-done
-[ "$count" -eq 4 ] || { usage >&2; exit 2; }
+/** Each line of `text` that is a JSON object. */
+function jsonLines(text: string) {
+  return text.split("\n").flatMap((line) => {
+    try {
+      const value = JSON.parse(line)
+      return value && typeof value === "object" ? [value] : []
+    } catch {
+      return []
+    }
+  })
+}
 
-report_dir=.
-[[ $report != */* ]] || report_dir=${report%/*}/
-{ [ -n "$report" ] && [ ! -d "$report" ] && [ -w "$report_dir" ]; } ||
-  die 2 "cannot write a report to: $report"
-[ ! "$report" -ef "$brief" ] || die 2 "the report would replace the brief: $brief"
-report=$(real_dir "$report_dir")/${report##*/}
-# From here on, a report in place is one this seat wrote.
-rm -f "$report"
+/** Runs the CLI to its end and returns the model's answer. Stopping this script stops the CLI. */
+async function answerFrom(cli: Cli, worktree: string): Promise<string> {
+  const child = start(cli, worktree)
+  let stopped = false
+  const stop = () => {
+    stopped = true
+    child.kill("SIGTERM")
+  }
+  const signals = ["SIGHUP", "SIGINT", "SIGTERM"] as const
+  signals.forEach((signal) => Deno.addSignalListener(signal, stop))
+  const [{ code, stdout }] = await Promise.all([
+    child.output(),
+    // A CLI that ends without reading its brief breaks the pipe. Its exit status says why.
+    cli.stdin === undefined ? undefined : new Blob([cli.stdin]).stream().pipeTo(child.stdin).catch(() => {}),
+  ])
+  signals.forEach((signal) => Deno.removeSignalListener(signal, stop))
+  if (stopped) throw new Exit(1, "stopped")
 
-[ -d "$worktree" ] || die 2 "not a directory: $worktree"
-[ -f "$brief" ] || die 2 "no brief file: $brief"
+  const { answer, error } = cli.outcome(jsonLines(new TextDecoder().decode(stdout)))
+  if (code === 0 && !error && answer?.trim()) return answer
+  if (error && cli.usageLimit.test(error)) throw new Exit(4, `${cli.command} usage limit hit: ${error}`)
+  if (error && cli.signedOut.test(error)) throw new Exit(5, `${cli.command} is not signed in; run: ${cli.signIn}`)
+  throw new Exit(1, `${cli.command} gave no answer (exit ${code})${error ? `: ${error}` : ""}`)
+}
 
-case $model in
-  gpt-*) runner=run_codex ;;
-  gemini-*) runner=run_agy ;;
-  *) die 2 "unknown model family: $model (a seat is a gpt-* or gemini-* model)" ;;
-esac
+function start({ command, args, env, stdin }: Cli, cwd: string): Deno.ChildProcess {
+  try {
+    return new Deno.Command(command, {
+      args,
+      cwd,
+      clearEnv: true,
+      env: { ...environment, ...env },
+      stdin: stdin === undefined ? "null" : "piped",
+      stdout: "piped",
+    }).spawn()
+  } catch (error) {
+    // With --allow-run, Deno reports a command that isn't on PATH as one it may not run.
+    if (error instanceof Deno.errors.NotFound || error instanceof Deno.errors.NotCapable) {
+      throw new Exit(1, `${command} is not installed`)
+    }
+    throw error
+  }
+}
 
-wt=$(real_dir "$worktree")
-require_eligible "$wt"
-"$runner"
+async function main(args: string[]): Promise<void> {
+  if (args.includes("--help") || args.includes("-h")) return console.log(usage)
+  const paths = args.filter((arg) => arg !== "--read-only")
+  const unknown = paths.find((arg) => arg.startsWith("-"))
+  if (unknown) throw badArguments(`unknown option: ${unknown}`)
+  if (paths.length !== 4) throw badArguments(`expected 4 arguments, not ${paths.length}`)
+  const [model, folder, briefFile, reportFile] = paths
+  const cliFor = model.startsWith("gpt-") ? codex : model.startsWith("gemini-") ? agy : undefined
+  if (!cliFor) throw badArguments(`not a gpt-* or gemini-* model: ${model}`)
+
+  const unusable = (path: string) => (error: Error) => {
+    throw badArguments(`cannot use ${path}: ${error.message}`)
+  }
+  const brief = await Deno.readTextFile(briefFile).catch(unusable(briefFile))
+  const worktree = await Deno.realPath(folder).catch(unusable(folder))
+  await requireEligible(worktree)
+  if (cliFor === agy) await requireSandboxHook()
+  // Opened now, so a path that can't be written fails before the review and not after it. The
+  // answer goes to this open file: a seat that can write there could swap the path for a link
+  // to a file of mine.
+  const report = await Deno.open(reportFile, { write: true, create: true, truncate: true })
+    .catch(unusable(reportFile))
+
+  const gitStore = await git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir") ?? worktree
+  const temp = await Deno.makeTempDir({ prefix: "pstack-seat." })
+  try {
+    const cli = cliFor({ model, worktree, brief, readOnly: args.includes("--read-only"), gitStore, temp })
+    const answer = await answerFrom(cli, worktree).finally(() => report.truncate())
+    await new Blob([answer.trimEnd(), "\n"]).stream().pipeTo(report.writable)
+  } finally {
+    // A seat can leave a read-only folder that this can't remove. macOS clears those in time.
+    await Deno.remove(temp, { recursive: true }).catch(() => {})
+  }
+}
+
+try {
+  await main(Deno.args)
+} catch (error) {
+  if (!(error instanceof Exit)) throw error
+  console.error(`pstack-seat: ${error.message}`)
+  Deno.exit(error.status)
+}
