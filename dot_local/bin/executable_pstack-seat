@@ -165,14 +165,20 @@ function codex({ model, worktree, brief, readOnly, gitStore, temp }: Seat): Cli 
 /**
  * agy runs commands in its own sandbox, with no network and no writes outside the worktree and
  * temp folders. It ends the whole run when it has to ask a question, and reading a .git is one,
- * so that is allowed up front.
+ * so that is allowed up front. So is the folder mise installs tools in, since the sandbox closes
+ * the rest of my home folder and a seat needs them to run a repo's tests.
  */
 function agy({ model, worktree, brief, readOnly, gitStore }: Seat): Cli {
+  const readable = [
+    worktree,
+    join(home, ".local/share/mise"),
+    ...(gitStore.startsWith(`${worktree}/`) ? [] : [gitStore]),
+  ]
   const settings = {
     enableTerminalSandbox: true,
     toolPermission: "proceed-in-sandbox",
     permissions: {
-      allow: [worktree, ...(gitStore.startsWith(`${worktree}/`) ? [] : [gitStore])].map((path) => `read_file(${path})`),
+      allow: readable.map((path) => `read_file(${path})`),
       deny: readOnly ? [`write_file(${worktree})`] : [],
     },
   }
