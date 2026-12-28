@@ -274,7 +274,7 @@ gemini-4-neon-medium
 stream-json" ] || { stub agy args >&2; false; }
   [ "$(stub agy prompt)" = "$(cat "$HOME/brief.md")" ]
   [ "$(stub agy cwd)" = "$repo" ]
-  [ "$(stub agy settings | jq -c .)" = "{\"enableTerminalSandbox\":true,\"toolPermission\":\"proceed-in-sandbox\",\"permissions\":{\"allow\":[\"read_file($repo)\"],\"deny\":[]}}" ]
+  [ "$(stub agy settings | jq -c .)" = "{\"enableTerminalSandbox\":true,\"toolPermission\":\"proceed-in-sandbox\",\"permissions\":{\"allow\":[\"read_file($repo)\",\"read_file($HOME/.local/share/mise)\"],\"deny\":[]}}" ]
   run gemini "$repo" --read-only
   [ "$status" -eq 0 ]
   [ "$(stub agy settings | jq -r '.permissions.deny[]')" = "write_file($repo)" ]
@@ -291,6 +291,7 @@ stream-json" ] || { stub agy args >&2; false; }
   run gemini "$HOME/dev/linked"
   [ "$status" -eq 0 ]
   [ "$(stub agy settings | jq -r '.permissions.allow[]')" = "read_file($HOME/dev/linked)
+read_file($HOME/.local/share/mise)
 read_file($main/.git)" ]
 }
 
