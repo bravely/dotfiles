@@ -59,7 +59,6 @@
   "enabledPlugins": {
     "mattpocock-skills@claude-plugins-official": true,
     "pstack@cursor-plugins": true,
-    "voicemode@voicemode": true,
     "gepa-optimize-anything@gepa": true,
     "evals@ai-evals-course": true
   },
@@ -70,12 +69,6 @@
         "repo": "cursor/plugins"
       },
       "autoUpdate": true
-    },
-    "voicemode": {
-      "source": {
-        "source": "github",
-        "repo": "mbailey/voicemode"
-      }
     },
     "gepa": {
       "source": {
