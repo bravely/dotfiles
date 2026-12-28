@@ -179,6 +179,12 @@ exact version, so an apply installs something only when this file changes, never
 new version came out. To upgrade a tool, change its version here, or run `mise use -g
 TOOL@VERSION` and then `chezmoi re-add ~/.config/mise/config.toml`.
 
+When another machine adds a package to the Brewfile, this one hears about it on its next
+apply. `run_after_brewfile-check.sh` lists what `~/Brewfile` names and this Mac doesn't have,
+on every apply until it's installed, and prints the `brew bundle` command that installs it. It
+never installs anything itself. For the other direction, what is installed but in no list, run
+`brewfile-sync`.
+
 ## Day to day
 
 ```sh
