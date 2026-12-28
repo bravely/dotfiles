@@ -6,6 +6,8 @@
 // docs/adr/0004-outside-seats-run-through-vendor-clis.md has the reasons.
 
 import { join } from "node:path"
+import { environment, git, isNotInstalled } from "../lib/pstack-seat/commands.ts"
+import { checkEligibility } from "../lib/pstack-seat/eligibility.ts"
 
 const usage = `Usage: pstack-seat MODEL WORKTREE BRIEF-FILE REPORT-FILE [--read-only]
 
@@ -32,75 +34,8 @@ class Exit extends Error {
 }
 
 const badArguments = (message: string) => new Exit(2, `${message}\n\n${usage}`)
-const notEligible = (message: string) => new Exit(3, `not eligible: ${message}`)
-
-/** The environment of every command run here. Only what they need, so no API key is billed. */
-const environment = Object.fromEntries(
-  ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"]
-    .map((name) => [name, Deno.env.get(name)])
-    .filter(([, value]) => value !== undefined),
-)
 
 const home = Deno.env.get("HOME") ?? ""
-
-/** With --allow-run, Deno reports a command that isn't on PATH as one it may not run. */
-const isNotInstalled = (error: unknown) =>
-  error instanceof Deno.errors.NotFound || error instanceof Deno.errors.NotCapable
-
-/** What git prints for a command run in `folder`, or undefined when it fails. */
-async function git(folder: string, ...args: string[]): Promise<string | undefined> {
-  const { success, stdout } = await new Deno.Command("git", {
-    args: ["-C", folder, ...args],
-    clearEnv: true,
-    env: environment,
-    stderr: "null",
-  }).output()
-  return success ? new TextDecoder().decode(stdout).trim() : undefined
-}
-
-/** The repo in a GitHub ssh or https URL, or undefined for any other URL. */
-function githubRepo(url: string): { owner: string; name: string } | undefined {
-  const [, owner, name] = url.match(/^[\w.-]+@github\.com:([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/) ??
-    url.match(/^(?:https|ssh):\/\/(?:[\w.~%:-]+@)?github\.com(?::\d+)?\/([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/) ?? []
-  return owner && name ? { owner: owner.toLowerCase(), name } : undefined
-}
-
-/** Whether GitHub says the repo is public. False when gh can't tell, and gh prints why. */
-async function isPublic(repo: string): Promise<boolean> {
-  try {
-    const { success, stdout } = await new Deno.Command("gh", {
-      args: ["api", "--hostname", "github.com", `repos/${repo}`, "--jq", ".visibility"],
-      clearEnv: true,
-      env: environment,
-      stderr: "inherit",
-    }).output()
-    return success && new TextDecoder().decode(stdout).trim() === "public"
-  } catch (error) {
-    if (isNotInstalled(error)) return false
-    throw error
-  }
-}
-
-/** Throws unless the repo at `worktree`, a real path, may be sent to another vendor. */
-async function requireEligible(worktree: string): Promise<void> {
-  // agy's sandbox can write to both, so a seat could change another seat's worktree there.
-  for (const shared of ["/tmp", Deno.env.get("TMPDIR") || "/tmp"]) {
-    if (`${worktree}/`.startsWith(`${await Deno.realPath(shared)}/`)) {
-      throw notEligible(`another seat could write to a worktree in ${shared}`)
-    }
-  }
-  // git also answers for a folder inside a checkout, which may hold someone else's code.
-  if (await git(worktree, "rev-parse", "--show-toplevel") !== worktree) {
-    throw notEligible(`${worktree} is not the top of a git checkout`)
-  }
-  const repo = githubRepo(await git(worktree, "remote", "get-url", "origin") ?? "")
-  if (!repo) throw notEligible("the worktree has no origin on GitHub")
-  const { owner, name } = repo
-  const list = join(home, ".config/pstack-seat/eligible-owners")
-  const owners = await Deno.readTextFile(list).catch(() => "")
-  if (owners.toLowerCase().split("\n").includes(owner) || await isPublic(`${owner}/${name}`)) return
-  throw notEligible(`${owner} is not on ${list}, and gh does not say that ${owner}/${name} is public`)
-}
 
 /** What a CLI's events say: the model's last answer, or why it has none. */
 interface Outcome {
@@ -303,7 +238,8 @@ async function main(args: string[]): Promise<void> {
   }
   const brief = await Deno.readTextFile(briefFile).catch(unusable(briefFile))
   const worktree = await Deno.realPath(folder).catch(unusable(folder))
-  await requireEligible(worktree)
+  const eligibility = await checkEligibility(worktree)
+  if (!eligibility.eligible) throw new Exit(3, `not eligible: ${eligibility.reason}`)
   if (cliFor === agy) await requireSandboxHook()
   // Opened now, so a path that can't be written fails before the review and not after it. The
   // answer goes to this open file: a seat that can write there could swap the path for a link

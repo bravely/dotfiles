@@ -15,6 +15,8 @@
 #   stub TOOL VERB..   configure or read back a stub: `stub gh route rulesets <<JSON`,
 #                      `stub launchctl calls`.
 #   hide TOOL...       the tool is not installed for the rest of the test.
+#   checkout PATH [ORIGIN-URL]
+#                      a git checkout at ~/PATH, with that origin; prints its path.
 #   age_identity FILE  a new age key at FILE; prints the recipient that encrypts to it.
 #   chezmoi_source, chezmoi_config, chezmoi_apply, render
 #                      the real chezmoi, pointed at this repo (or a fixture) from the
@@ -198,6 +200,15 @@ age_identity() {
   in_sandbox age-keygen -y "$1"
 }
 
+# checkout PATH [ORIGIN-URL]: a git checkout at ~/PATH, with that origin when given.
+# Prints its path.
+checkout() {
+  mkdir -p "$HOME/$1"
+  in_sandbox git -C "$HOME/$1" init -q || return 1
+  [ -z "${2-}" ] || in_sandbox git -C "$HOME/$1" remote add origin "$2" || return 1
+  echo "$HOME/$1"
+}
+
 # stub TOOL VERB [ARGS...]: stdin passes through. Every stub answers `calls`, `sent`
 # and `fail`; the rest of the verbs are listed at the top of each file in stubs/.
 stub() {
@@ -326,7 +337,7 @@ suite_build() {
   chezmoi_config
   mkdir -p "$golden"
   chezmoi_apply --destination "$golden" \
-    "$golden/.local/bin" "$golden/.claude/statusline.sh" "$golden/.claude/shell-env.sh" \
+    "$golden/.local/bin" "$golden/.local/lib" "$golden/.claude/statusline.sh" "$golden/.claude/shell-env.sh" \
     "$golden/.gemini"
   ln -s "$tools/claude" "$golden/.local/bin/claude"
   # The npm packages jjw-cmd imports, fetched here, outside the seatbelt: the suite's one use
