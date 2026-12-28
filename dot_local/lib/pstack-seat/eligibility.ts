@@ -11,16 +11,27 @@ function githubRepo(url: string): { owner: string; name: string } | undefined {
   return owner && name ? { owner: owner.toLowerCase(), name } : undefined
 }
 
-/** Whether GitHub says the repo is public. False when gh can't tell, and gh prints why. */
-async function isPublic(repo: string): Promise<boolean> {
+/** The licenses GitHub can detect that the Open Source Initiative has approved, by SPDX id. */
+// deno-fmt-ignore
+const openSourceLicenses = new Set([
+  "0BSD", "AFL-3.0", "AGPL-3.0", "Apache-2.0", "Artistic-2.0", "BlueOak-1.0.0", "BSD-2-Clause",
+  "BSD-2-Clause-Patent", "BSD-3-Clause", "BSL-1.0", "CECILL-2.1", "CERN-OHL-P-2.0", "CERN-OHL-S-2.0",
+  "CERN-OHL-W-2.0", "ECL-2.0", "EPL-1.0", "EPL-2.0", "EUPL-1.1", "EUPL-1.2", "GPL-2.0", "GPL-3.0",
+  "ISC", "LGPL-2.1", "LGPL-3.0", "LPPL-1.3c", "MIT", "MIT-0", "MPL-2.0", "MS-PL", "MS-RL",
+  "MulanPSL-2.0", "NCSA", "OFL-1.1", "OSL-3.0", "PostgreSQL", "Unlicense", "UPL-1.0", "Zlib",
+])
+
+/** Whether GitHub says the repo is public or has an open source license. False when gh can't tell, and gh prints why. */
+async function isOpenSource(repo: string): Promise<boolean> {
   try {
     const { success, stdout } = await new Deno.Command("gh", {
-      args: ["api", "--hostname", "github.com", `repos/${repo}`, "--jq", ".visibility"],
+      args: ["api", "--hostname", "github.com", `repos/${repo}`, "--jq", "[.visibility, .license.spdx_id] | @tsv"],
       clearEnv: true,
       env: environment,
       stderr: "inherit",
     }).output()
-    return success && new TextDecoder().decode(stdout).trim() === "public"
+    const [visibility, license] = new TextDecoder().decode(stdout).trim().split("\t")
+    return success && (visibility === "public" || openSourceLicenses.has(license))
   } catch (error) {
     if (isNotInstalled(error)) return false
     throw error
@@ -47,6 +58,11 @@ export async function checkEligibility(worktree: string): Promise<Eligibility> {
   const { owner, name } = repo
   const list = join(Deno.env.get("HOME") ?? "", ".config/pstack-seat/eligible-owners")
   const owners = await Deno.readTextFile(list).catch(() => "")
-  if (owners.toLowerCase().split("\n").includes(owner) || await isPublic(`${owner}/${name}`)) return { eligible: true }
-  return { eligible: false, reason: `${owner} is not on ${list}, and gh does not say that ${owner}/${name} is public` }
+  if (owners.toLowerCase().split("\n").includes(owner) || await isOpenSource(`${owner}/${name}`)) {
+    return { eligible: true }
+  }
+  return {
+    eligible: false,
+    reason: `${owner} is not on ${list}, and gh does not say that ${owner}/${name} is public or open source`,
+  }
 }
