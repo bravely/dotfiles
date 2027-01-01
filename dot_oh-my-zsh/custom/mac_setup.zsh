@@ -1,7 +1,5 @@
 mac_vscode_setup() {
   print "From https://stackoverflow.com/a/69806016"
-  print Setting ApplePressAndHold for VS Code
-  defaults write com.microsoft.VSCode ApplePressAndHoldEnabled -bool false
   print Setting ApplePressAndHold for VS Code Insider
   defaults write com.microsoft.VSCodeInsiders ApplePressAndHoldEnabled -bool false
   print Setting ApplePressAndHold for VS Codium
